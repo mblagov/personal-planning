@@ -109,7 +109,7 @@ On a fresh install, `Config.md` starts with empty `project_roots`, and the sampl
 | During the week | **Sync calendar** / 🕒 | Tasks with a set time (`[time:: 14:30]`) become Google Calendar events; moving or deleting an event changes the task back. Tasks for any time of the day stay out. Home shows your calendar events among the day's tasks. |
 | During the week | **Cancel task** / ✖ | Cancels a task that's no longer needed (optional reason). It moves to `## Done` as `[-]`, leaves every list, and is left out of goal progress — done ÷ (planned − cancelled). The week note, project page and Analytics count it as cancelled. |
 | Sunday | **Weekly review** | Scores each goal (achieved, partly, or missed, with the reason). Carries, returns, or drops unfinished tasks, and records the week's routine score, wins, lessons, and energy. Every question has ← Back; nothing is saved until the final *Save the review*. |
-| Anytime | **New project**, **Register projects** | Adds projects |
+| Anytime | **New project**, **Register projects** | Adds projects. New project asks *Project* or *Routine project*; a routine project stands on its own (an area like Health) or belongs to an existing project (in its `Routines` sub-folder). |
 
 ## Data format
 

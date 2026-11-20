@@ -2392,6 +2392,8 @@ async function chooseProjectRoots(env) {
 
 async function cmdNewProject(env, opts = {}) {
   const { app } = env, cfg = getConfig(app);
+  // Plan week asks for a new project to plan right away (opts.status): always a normal project
+  if (!opts.status && await ask(env, ["Project — goals, backlog, planning", "Routine project — recurring tasks: habits, upkeep, admin"], [false, true], "What kind?")) return newRoutineProject(env, opts);
   const name = sanitizeName(await env.prompt("Project name", opts.name || ""));
   if (!name) throw new Cancelled();
   let roots = cfg.project_roots.filter((r) => app.vault.getAbstractFileByPath(r));
@@ -2405,6 +2407,57 @@ async function cmdNewProject(env, opts = {}) {
   await createFile(app, path, projectNote({ name, scope: root.split("/").pop().toLowerCase(), status, description, objective, today: env.moment().format("YYYY-MM-DD") }));
   if (!opts.noOpen) await env.open(path);
   return path;
+}
+
+/** New routine project: on its own (an area such as Health), or for an existing project (in a Routines sub-folder of it). */
+async function newRoutineProject(env, opts = {}) {
+  const { app } = env, cfg = getConfig(app);
+  const projects = listProjects(app, cfg).filter((p) => !p.routine && !["done", "archived", "dropped"].includes(p.status));
+  const owner = await ask(env, ["On its own — an area of life (Health, Household, Admin…)", ...projects.map((p) => `For ${p.name} — kept in its folder`)], ["-", ...projects.map((p) => p.path)], "Whose routines?").then((v) => projects.find((p) => p.path === v) || null);
+  let path, name, scope, title = "";
+  if (owner) {
+    name = sanitizeName(await env.prompt(`Name of the routine project for ${owner.name}`, `${owner.name} routines`));
+    if (!name) throw new Cancelled();
+    const base = owner.file.parent && owner.file.parent.path ? owner.file.parent.path : "";
+    if (!base || cfg.project_roots.includes(base)) throw new Error(`${owner.name} has no folder of its own — move ${owner.path} into a folder first`);
+    path = `${base}/Routines/${name}.md`;
+    scope = owner.scope;
+    title = name; // the folder is called "Routines"
+  } else {
+    name = sanitizeName(await env.prompt("Name of the area (e.g. Health, Household)", opts.name || ""));
+    if (!name) throw new Cancelled();
+    let roots = cfg.project_roots.filter((r) => app.vault.getAbstractFileByPath(r));
+    if (!roots.length) roots = await chooseProjectRoots(env);
+    const root = roots.length > 1 ? await ask(env, roots, roots, "Which folder?") : roots[0];
+    path = `${root}/${name}/${name}.md`;
+    scope = root.split("/").pop().toLowerCase();
+  }
+  if (app.vault.getAbstractFileByPath(path)) throw new Error(`${path} already exists`);
+  await createFile(app, path, routineNote({ name, title, scope, today: env.moment().format("YYYY-MM-DD") }));
+  env.notice(`Routine project “${name}” created — add your routines as recurring tasks, e.g. - [ ] Stretch 🔁 every day ⏳ ${env.moment().format("YYYY-MM-DD")}`, 10000);
+  if (!opts.noOpen) await env.open(path);
+  return path;
+}
+function routineNote({ name, title, scope, today }) {
+  return `---
+type: project
+kind: routine
+status: active
+scope: ${scope}
+${title ? `title: ${JSON.stringify(title)}\n` : ""}description: ""
+keywords: []
+created: ${today}
+---
+# ${name}
+
+${PROJECT_BLOCK}
+
+## Daily
+
+## Weekly
+
+## Monthly
+`;
 }
 
 async function cmdRegister(env) {
@@ -4606,5 +4659,5 @@ module.exports.core = {
   getConfig, loadAll, render, run, makeEnv, descAction, projectAction, addProjectTask, okrAction, parseOkr, okrMessages, normalizeOkrCheck, OKR_SEC, replaceDesc, moveGoal, loadDescStore, descHash, normalizeDescCheck, projectFolderText,
   wordDiff, normalizeRefine, backlogTasks, startJob, jobText, Stopped, feedStream, answerText, llmStats, statsText, batchMessages, cancelTask, cancelLine, isCancelled, syncCalendar, syncSummary, gcalConnected, gcalLoadState, setClock, parseClockRange, slotOf, fmtClock, pullSlot, GCAL_STATE, GCAL_TOKEN, parseDur, fmtDur, timeOf, setTimes, addTime, cleanRecurrence, tSum, Cancelled, Handoff, inboxFree, normalizeRecord, parseReview, inboxJobs, REVIEW_PATH, REVIEW_SNAP, INBOX_TEMPLATE, normPriority, PROJECT_PRIOS, rollRoutines, routinePathTest, nextOccurrence, ruleOf, freqOf, classifyTasks, toggleDoneLine, AI_REQ, AI_RES, SHORTCUT_SEP, splitMeta, getDate, setDate, prioOf, setPrio, newTask, isMoved,
   parseWeek, parseItems, parseFields, setField, setStatus, findSection, insertIntoSection, scoreGoal, inboxItems, backlogItems,
-  normPriority, migratePriorities, weekId, weekStart, shiftWeek, weeksBetween, weekRange, weekNote, projectNote, itemMessages, notesMessages, extractJson, stripThink,
+  normPriority, migratePriorities, weekId, weekStart, shiftWeek, weeksBetween, weekRange, weekNote, projectNote, routineNote, itemMessages, notesMessages, extractJson, stripThink,
 };

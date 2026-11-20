@@ -178,7 +178,13 @@ Tasks use the Tasks plugin's emoji format: `📅` due · `⏳` scheduled · `�
 
 ## 8. Routines
 
-Recurring routines live in **routine projects** — one per scope, e.g. `Projects/personal/Personal routines/Personal routines.md` and `Projects/common/Common routines/Common routines.md`. Mark the project note with `kind: routine` in its properties (next to `type: project`). Then write each routine as a recurring task, in any sections you like:
+Recurring routines live in **routine projects** — one per area of your life, e.g. `Projects/personal/Personal routines/Personal routines.md` or `Projects/personal/Health/Health.md`. A routine project is a project note with `kind: routine` in its properties (next to `type: project`).
+
+**Create one with New project → Routine project.** It asks whose routines they are:
+- **On its own** — an area like Health, Household or Admin: a new folder in your project folder, e.g. `Projects/personal/Health/Health.md`.
+- **For an existing project** — e.g. *For Sailing*: the note goes into a `Routines` sub-folder of that project (`Sailing/Routines/Sailing routines.md`, with `title: "Sailing routines"`). Sailing stays a normal project with its goals and backlog; its routines get the routine tracking. (Don't put two project notes side by side in the same folder — then each owns only its own file.)
+
+No need to run Register projects for it — any note with `type: project` inside your project folders counts, at any depth. Making one by hand works the same: the `---` properties block must be the very first thing in the note. Then write each routine as a recurring task, in any sections you like:
 
 ```
 ## Daily
