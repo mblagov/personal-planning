@@ -17,3 +17,15 @@ suite("views", async ({ core, check, fresh }) => {
   check("routine time: logged, else the estimate", w43.mins === 35 + 20 * (w43.done - 1), JSON.stringify(w43));
   check("priorities: numbers and old words", core.normPriority("high") === 2 && core.normPriority(5) === 5 && core.normPriority("") === 3, "");
 });
+// Home: "Any day this week" comes right after Today, not folded away at the bottom
+suite("home-anytime", async ({ core, check, fresh }) => {
+  globalThis.TODAY = "2026-11-10";
+  const files = fresh(), app = makeApp(files);
+  const d = await core.loadAll(app);
+  const cur = d.weekMap.get(d.curId), gp = cur && cur.goals[0] && cur.goals[0].projectPath;
+  const tasks = gp ? [{ path: gp, line: 1, text: "Undated focus task [week:: " + d.curId + "]", status: " " }, { path: gp, line: 2, text: "Today task [week:: " + d.curId + "] ⏳ 2026-11-10", status: " " }] : [];
+  const h = await core.render(app, "home", null, { tasks });
+  const iT = h.indexOf(">Today"), iA = h.indexOf("Any day this week"), iN = h.indexOf("Next ");
+  check("has a focus project", !!gp, "");
+  check("any-day section shown expanded right after Today", iA > iT && (iN < 0 || iA < iN) && !/<details class="pt-anytime"><summary class="pt-sub">Any day/.test(h), h.slice(iT, iT + 1500));
+});
