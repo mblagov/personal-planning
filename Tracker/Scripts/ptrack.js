@@ -3432,14 +3432,14 @@ function renderTaskWidgets(d, tasks) {
     const evToday = calEvents(d, c.todayIso);
     h += `<div class="pt-sub">Today${c.today.length ? ` <span class="pt-count">${c.today.length}</span>` : ""}${calNote(d)}</div>`;
     h += c.today.length || evToday.length ? dayList(d, c.today, evToday, true) : `<div class="pt-empty">Nothing scheduled or due today.</div>`;
-    // tasks for this week without a day: right under today, so they can be picked up any time
-    if (c.anytime.length) h += `<div class="pt-sub">Any day this week <span class="pt-count">${c.anytime.length}</span> <span class="pt-muted">· no day set — do them when you have time</span></div>${c.anytime.map((t) => taskRow(d, t)).join("")}`;
     if (d.routines.some((r) => r.project.status === "active")) {
       const rw = d.routineWeeks.get(d.curId), rp = rPct(rw), avg = routineAvg(d, d.curId, 4);
       const multi = new Set(c.routines.map((t) => t.project.path)).size > 1;
       h += `<div class="pt-sub">Routines today${c.routines.length ? ` <span class="pt-count">${c.routines.length}</span>` : ""} <span class="pt-muted">· this week ${rw && rw.done + rw.missed ? `${rw.done}/${rw.done + rw.missed} · ${rp}%` : "–"}${avg !== null ? ` · 4-wk avg ${avg}%` : ""}${rw && rw.mins ? ` · ⏱ ${fmtDur(rw.mins)}` : ""}</span></div>`;
       h += c.routines.length ? `<div class="pt-routines">${c.routines.map((t) => taskRow(d, t, { showProject: multi })).join("")}</div>` : `<div class="pt-empty">No routines left for today.</div>`;
     }
+    // tasks for this week without a day: after today and its routines, so they can be picked up any time
+    if (c.anytime.length) h += `<div class="pt-sub">Any day this week <span class="pt-count">${c.anytime.length}</span> <span class="pt-muted">· no day set — do them when you have time</span></div>${c.anytime.map((t) => taskRow(d, t)).join("")}`;
     const laterDays = [];
     for (let i = 1; i <= c.days; i++) laterDays.push(isoAdd(c.todayIso, i));
     if (c.later.length || laterDays.some((x) => calEvents(d, x).length)) {
