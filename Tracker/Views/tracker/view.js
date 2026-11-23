@@ -45,8 +45,14 @@ function tasksApi() {
   return p && p.apiV1 ? p.apiV1 : null;
 }
 function notify(msg) {
-  try { const { Notice } = require("obsidian"); new Notice(msg, 6000); }
-  catch (e) { root.insertAdjacentHTML("afterbegin", `<div class="pt-error">${msg}</div>`); }
+  if (obsidian && obsidian.Notice) { new obsidian.Notice(msg, 6000); return; }
+  try { // same markup as Obsidian's notices
+    let c = document.body.querySelector(".notice-container");
+    if (!c) { c = document.createElement("div"); c.className = "notice-container"; document.body.appendChild(c); }
+    const n = document.createElement("div"); n.className = "notice"; n.textContent = msg;
+    n.addEventListener("click", () => n.remove());
+    c.appendChild(n); setTimeout(() => n.remove(), 6000);
+  } catch (e) { root.insertAdjacentHTML("afterbegin", `<div class="pt-error">${msg}</div>`); }
 }
 /** Find the task's line again (the file may have changed since Dataview indexed it). */
 function locate(lines, line, text) {
@@ -78,13 +84,39 @@ async function changeLine(row, fn) {
 }
 
 let obsidian = null;
-try { obsidian = require("obsidian"); } catch (e) { /* outside Obsidian */ }
+try { obsidian = require("obsidian"); } catch (e) { /* some Obsidian builds don't expose it to Dataview views */ }
+/** Stand-in for obsidian.Modal (same markup and classes, so it looks native) for when require("obsidian") fails. */
+class PtModal {
+  constructor() {
+    const mk = (cls) => { const e = document.createElement("div"); e.className = cls; return e; };
+    this.containerEl = mk("modal-container mod-dim");
+    const bg = mk("modal-bg"); bg.style.opacity = "0.85";
+    this.modalEl = mk("modal");
+    const x = mk("modal-close-button");
+    this.titleEl = mk("modal-title");
+    this.contentEl = mk("modal-content");
+    this.modalEl.append(x, this.titleEl, this.contentEl);
+    this.containerEl.append(bg, this.modalEl);
+    bg.addEventListener("click", () => this.close());
+    x.addEventListener("click", () => this.close());
+    this.onKey = (ev) => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); this.close(); } };
+    this.onClose = () => {};
+  }
+  open() { document.body.appendChild(this.containerEl); document.addEventListener("keydown", this.onKey, true); }
+  close() {
+    if (!this.containerEl.isConnected) return;
+    document.removeEventListener("keydown", this.onKey, true);
+    this.containerEl.remove();
+    this.onClose();
+  }
+}
+const Modal = (obsidian && obsidian.Modal) || (typeof document !== "undefined" ? PtModal : null);
 /** Dialog for the estimate and the time spent. Resolves {est, active, passive} in minutes (null = clear), or null when cancelled. */
 function timeDialog(core, title, text, hint) {
   return new Promise((resolve) => {
-    if (!obsidian || !obsidian.Modal) { resolve(null); return; }
+    if (!Modal) { resolve(null); return; }
     const cur = core.timeOf(text);
-    const modal = new obsidian.Modal(obsApp);
+    const modal = new Modal(obsApp);
     let result = null;
     modal.titleEl.setText(`⏱ ${title}`);
     const el = modal.contentEl;
@@ -122,8 +154,8 @@ function timeDialog(core, title, text, hint) {
 /** Confirm a cancellation, with an optional reason. Resolves the reason ("" = none), or null when the user keeps the task. */
 function cancelDialog(title) {
   return new Promise((resolve) => {
-    if (!obsidian || !obsidian.Modal) { resolve(window.confirm(`Cancel “${title}”?`) ? "" : null); return; }
-    const modal = new obsidian.Modal(obsApp);
+    if (!Modal) { resolve(window.confirm(`Cancel “${title}”?`) ? "" : null); return; }
+    const modal = new Modal(obsApp);
     let result = null;
     modal.titleEl.setText(`✖ Cancel “${title}”?`);
     const el = modal.contentEl;
@@ -144,8 +176,8 @@ function cancelDialog(title) {
 /** Ask for a time of day. Resolves "14:30" / "14:30-15:30", "" for any time, or null when cancelled. */
 function clockDialog(core, title, cur) {
   return new Promise((resolve) => {
-    if (!obsidian || !obsidian.Modal) { const v = window.prompt(`Time for “${title}” (e.g. 14:30 or 14:30-15:30, empty = any time)`, cur || ""); resolve(v === null ? null : v.trim()); return; }
-    const modal = new obsidian.Modal(obsApp);
+    if (!Modal) { const v = window.prompt(`Time for “${title}” (e.g. 14:30 or 14:30-15:30, empty = any time)`, cur || ""); resolve(v === null ? null : v.trim()); return; }
+    const modal = new Modal(obsApp);
     let result = null;
     modal.titleEl.setText(`🕒 ${title}`);
     const el = modal.contentEl;
@@ -174,12 +206,12 @@ function clockDialog(core, title, cur) {
 function formDialog(title, hint, fields, okLabel = "Save", extra = []) {
   return new Promise((resolve) => {
     const escA = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
-    if (!obsidian || !obsidian.Modal) {
+    if (!Modal) {
       const out = {};
       for (const f of fields) { const v = window.prompt(`${title} — ${f.label}${f.sub ? ` (${f.sub})` : ""}`, f.value || ""); if (v === null) { resolve(null); return; } out[f.k] = v.trim(); }
       resolve(out); return;
     }
-    const modal = new obsidian.Modal(obsApp);
+    const modal = new Modal(obsApp);
     let result = null;
     modal.titleEl.setText(title);
     const el = modal.contentEl;
@@ -212,8 +244,8 @@ function formDialog(title, hint, fields, okLabel = "Save", extra = []) {
 }
 function confirmDialog(title, text, okLabel) {
   return new Promise((resolve) => {
-    if (!obsidian || !obsidian.Modal) { resolve(window.confirm(`${title}\n${text}`)); return; }
-    const modal = new obsidian.Modal(obsApp);
+    if (!Modal) { resolve(window.confirm(`${title}\n${text}`)); return; }
+    const modal = new Modal(obsApp);
     let result = false;
     modal.titleEl.setText(title);
     modal.contentEl.addClass("pt-time-modal");
@@ -388,7 +420,7 @@ try {
         if (ok && !wasDone && cfg.log_time_on_done && row.dataset.est && !row.dataset.active && !row.dataset.recurring)
           await logTime(row, "Done! How long did it take? (Cancel to skip.)");
       });
-      row.querySelector('[data-act="time"]').addEventListener("click", () => logTime(row));
+      row.querySelector('[data-act="time"]').addEventListener("click", () => logTime(row).catch((e) => { console.error("[tracker] time", e); notify(`Tracker: ${e.message || e}`); }));
       row.querySelector('[data-act="edit"]').addEventListener("click", async () => {
         const api = tasksApi();
         if (api && api.editTaskLineModal) {
