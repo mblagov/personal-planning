@@ -3607,7 +3607,7 @@ async function gcalAccess(env, cfg, force = false) {
     body: formBody({ client_id: cfg.calendar_client_id, client_secret: cfg.calendar_client_secret || "", refresh_token: tok.refresh_token, grant_type: "refresh_token" }) });
   const j = JSON.parse(r.text || "{}");
   if (r.status !== 200 || !j.access_token) {
-    if (j.error === "invalid_grant") throw new Error("the Google sign-in has expired or was revoked — run Sync calendar on the Mac to connect again");
+    if (j.error === "invalid_grant") throw Object.assign(new Error("the Google sign-in has expired or was revoked — run Sync calendar on the Mac to sign in again"), { expired: true });
     throw new Error(`couldn't refresh the Google sign-in (${r.status}): ${j.error_description || j.error || r.text}`);
   }
   Object.assign(tok, { access_token: j.access_token, expires_at: Date.now() + (j.expires_in || 3600) * 1000 });
@@ -3683,6 +3683,15 @@ async function syncCalendar(env, { quiet = false } = {}) {
   if (!(await gcalConnected(app))) {
     if (quiet) return null;
     await gcalConnect(env, cfg);
+  } else if (!quiet && !env.isMobile) {
+    // expired / revoked sign-in: forget it and sign in again
+    try { await gcalAccess(env, cfg); }
+    catch (e) {
+      if (!e.expired) throw e;
+      await aiRemove(app, GCAL_TOKEN);
+      env.notice("📆 The Google sign-in expired — signing in again…", 8000);
+      await gcalConnect(env, cfg);
+    }
   }
   const today = env.moment().format("YYYY-MM-DD");
   const from = isoAdd(today, -60), to = isoAdd(today, 400);
