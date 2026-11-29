@@ -317,6 +317,7 @@ Obsidian stays usable while the model works, and you can keep editing. The model
 | A button says "Add … under Template hotkeys" | Add that file in Settings → Templater → Template hotkeys. |
 | Templater: "No active editor" | Open a note (e.g. Home) first, then run the command. |
 | iPhone: "no local model set up for this iPhone" | Set `llm_mobile: shortcut` in Config after building the shortcut (section 5). |
+| iPhone: Refine backlog, Planning check, project analysis say the model isn't set up / only sorts the inbox | Those run on the Mac (Ollama). The on-device shortcut only sorts the inbox. To run them on the phone, set `llm_mobile: url` and `llm_url_mobile` to a model server the phone can reach (e.g. your Mac's Ollama over the local network). |
 | iPhone: Shortcuts doesn't open | Open the Shortcuts app and run **Tracker Classify** yourself, then come back and tap Process inbox. |
 | iPhone: "No answers from the shortcut yet" | The shortcut stopped. Run it from the Shortcuts app to see the error — usually folder permission, the shortcut's name not matching `llm_shortcut`, or Apple Intelligence still downloading. |
 | Shortcuts: "Use Model" not available | Your iPhone model or iOS version doesn't support Apple Intelligence, or it's turned off in Settings. |

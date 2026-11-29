@@ -913,7 +913,9 @@ function extractJson(s) {
   return JSON.parse(s.slice(a, b + 1));
 }
 function llmBase(env, cfg) {
-  if (env.isMobile && String(cfg.llm_mobile).toLowerCase() !== "url") throw new Error("no local model set up for this iPhone (llm_mobile is \"" + cfg.llm_mobile + "\" in Tracker/Config) — see Start here → iPhone");
+  const mob = String(cfg.llm_mobile).toLowerCase();
+  if (env.isMobile && mob === "shortcut") throw new Error("on the iPhone the on-device model (Shortcuts) only sorts the inbox — run this on the Mac, or set llm_mobile: url with a model server the phone can reach (see Start here → iPhone)");
+  if (env.isMobile && mob !== "url") throw new Error("no local model set up for this iPhone (llm_mobile is \"" + cfg.llm_mobile + "\" in Tracker/Config) — run this on the Mac, or see Start here → iPhone");
   const url = env.isMobile ? cfg.llm_url_mobile : cfg.llm_url;
   if (!url) throw new Error("llm_url_mobile is empty in Tracker/Config");
   return String(url).replace(/\/+$/, "");
@@ -1169,12 +1171,23 @@ ${PROJECT_BLOCK}
 
 /* ------------------------------------------------------------------ env */
 
+/** iPhone/iPad/Android? Dashboard buttons run without require("obsidian") on some builds, so don't rely on Platform alone. */
+function onMobile(app, obs) {
+  if (obs && obs.Platform) return !!obs.Platform.isMobile;
+  if (app && typeof app.isMobile === "boolean") return app.isMobile;
+  if (typeof document !== "undefined" && document.body && document.body.classList) {
+    if (document.body.classList.contains("is-mobile")) return true;
+    if (document.body.classList.contains("is-desktop") || document.body.classList.contains("mod-macos")) return false;
+  }
+  return typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || "");
+}
 function makeEnv(app, tp) {
   let obs = tp.obsidian || null;
   if (!obs) { try { obs = typeof require === "function" ? require("obsidian") : null; } catch (e) { /* not available */ } }
+  const isMobile = onMobile(app, obs);
   return {
     app,
-    isMobile: !!(obs && obs.Platform && obs.Platform.isMobile),
+    isMobile,
     moment: getMoment(),
     prompt: (q, def = "", multi = false) => tp.system.prompt(q, def, false, multi),
     suggest: (labels, values, placeholder = "") => tp.system.suggester(labels, values, false, placeholder),
@@ -1187,7 +1200,7 @@ function makeEnv(app, tp) {
     // Desktop: stream the model's answer through Node's http (no CORS, can be cut off). Not on the iPhone.
     streamPost: (() => {
       const req = typeof require === "function" ? require : typeof window !== "undefined" && window.require;
-      if (!req || (obs && obs.Platform && obs.Platform.isMobile)) return null;
+      if (!req || isMobile) return null;
       return (url, body, onData, onAbort) => new Promise((resolve, reject) => {
         const u = new URL(url), mod = req(u.protocol === "https:" ? "https" : "http");
         const rq = mod.request({ hostname: u.hostname, port: u.port || (u.protocol === "https:" ? 443 : 80), path: u.pathname + u.search, method: "POST", headers: { "Content-Type": "application/json" } }, (res) => {
@@ -5088,7 +5101,7 @@ async function run(env, cmd, ...args) {
 }
 
 module.exports = ptrack;
-module.exports.core = {
+module.exports.core = { onMobile,
   renderPlanning, planRows, planMessages, normalizePlanCheck, planCheckAction, goalAction, planAction, goalLineWithText, projectChoices,
   setEventDone, eventKey, weekTracked, capacity, doneWithoutTime, withoutEstimate, EVENTS_SEC, PLANNING_PATH,
   CONFIG_PATH, VIEW_PATH, COMMANDS_FOLDER, DEFAULTS, MISS_REASONS,

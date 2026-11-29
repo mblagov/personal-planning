@@ -44,4 +44,11 @@ suite("refine", async ({ core, check, fresh }) => {
   const snap = files[B];
   await core.projectAction(env, "refine-skip", B, 0);
   check("Skip changes nothing in the note", files[B] === snap && ((JSON.parse(files["Tracker/AI/analysis.json"])[`refine:${B}`] || { changes: [] }).changes.length === n0 - 1), "");
+  // iPhone: detected without require("obsidian") (dashboard buttons), so it never tries Ollama on localhost
+  check("mobile detected from app.isMobile", core.onMobile({ isMobile: true }, null) === true && core.onMobile({ isMobile: false }, null) === false, "");
+  check("Platform wins when available", core.onMobile({ isMobile: false }, { Platform: { isMobile: true } }) === true, "");
+  const menv = makeEnv(app); menv.isMobile = true; let called = false;
+  menv.request = async () => { called = true; return { status: 200, text: "{}" }; };
+  let merr = ""; try { await core.projectAction(menv, "refine", B); } catch (e) { merr = e.message; }
+  check("iPhone with llm_mobile off: clear message, no request to localhost", !called && /no local model set up for this iPhone/.test(merr), merr);
 });
