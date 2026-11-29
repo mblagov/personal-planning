@@ -12,7 +12,8 @@ Everything is plain Markdown. It runs on the Mac and on the iPhone.
 .
 ├── Tracker/                  # the planning system (copy this into your vault)
 │   ├── Start here.md         # full setup guide and user manual
-│   ├── Home.md               # main dashboard: today, this week, attention
+│   ├── Home.md               # doing the week: today, this week, next week
+│   ├── Planning.md           # plan next week: goals, tasks, capacity, model check
 │   ├── Analytics.md          # 12-week trends, heatmap, miss reasons
 │   ├── Projects.md           # all projects: priority, status, description quality
 │   ├── Active projects.md    # active projects as cards, by priority; ← / → on project pages
@@ -76,7 +77,7 @@ The script shows its plan and asks before changing anything. It remembers the va
 
 | Files in the vault | What the script does |
 |---|---|
-| `Tracker/Scripts/`, `Views/`, `Commands/`, `Start here.md`, `Home.md`, `Analytics.md`, `Projects.md`, `Active projects.md` | Replaces them with the repo's version |
+| `Tracker/Scripts/`, `Views/`, `Commands/`, `Start here.md`, `Home.md`, `Planning.md`, `Analytics.md`, `Projects.md`, `Active projects.md` | Replaces them with the repo's version |
 | `Tracker/Config.md` | Merges it. Your values stay, new settings are added with their defaults, and the help text is updated. |
 | `Tracker/Inbox.md` | Creates it only if it's missing. It never overwrites it. |
 | `Tracker/Weeks/`, `Tracker/AI/`, your projects, all other notes | Never touches them |
@@ -99,16 +100,17 @@ On a fresh install, `Config.md` starts with empty `project_roots`, and the sampl
 | After checking | **Apply inbox** | Files everything, asks about items without a destination (every menu has ← Back; ＋ New project creates one), adds one *Process new spendings* task, archives the inbox to `Inbox archive.md` and clears it. |
 | Anytime | **Projects** note | Set each project's priority (1 = top … 5 = someday) and status. **Plan week** lists projects by priority, and within a priority the ones you're already working on and closest to done first. The local LLM can rate each description (the inbox sorter relies on them) and draft one from the project's folder. |
 | Start of week | **Plan week** / **Plan project** | Asks which open tasks in `## Planned` are actually done and moves finished ones to `## Done`. Then you pick projects, write one goal each, and move tasks from `## Backlog` to `## Planned` with a day (⏳) and an optional deadline (📅). |
-| Anytime | **Project note** → *＋ Add task* | Adds a task (or several, one per line) to the backlog — or to this week — with today's ➕ created date and an optional 📅 deadline. |
+| Anytime | *＋ Add task* (project note, Home, Planning) | Adds a task (or several, one per line) to the backlog, this week or next week — with today's ➕ created date and, optionally, a day (⏳), a deadline (📅), an estimate and a set time. |
+| During the week | **Planning** note | Plan next week while this one runs: goals per project (set, edit, remove), tasks from the backlog or new ones, estimates vs your real capacity (average time tracked per week), and a check of the whole plan by the local model — vague goals reworded, gaps covered with suggested tasks you add with one click. The weekly review, Plan week and New project live here too. |
 | Anytime | **Project note** → *Objectives & key results* | Set OKRs for the project: objectives with key results (start → now → target) and their progress. *Check with the local model* reviews them against the OKR rules and suggests fixes (shown as a diff, applied only when you press Apply) and missing key results. |
 | Anytime | **Project note** → *Refine backlog* | The local model proposes clearer wording and merges of duplicate backlog items; each change is shown as a diff and made only when you press Apply. |
 | Anytime | **Project note** → *Analyze* | The local LLM checks the open tasks against the objective and the week's goals: suggests missing tasks (add with one click) and merges duplicates. |
-| During the week | **Home** | Shows today's tasks, today's routines (below the project work), the next 7 days, and tasks due *outside this week's focus* |
+| During the week | **Home** | For doing the week: today's tasks and calendar events (tick events off too), today's routines, any day this week, the next 7 days, tasks due *outside this week's focus*, the time tracked this week, and a **Next week** card with next week's goals and tasks |
 | During the week | **Add tasks** | Adds tasks that came up to this week, in the project's `## Unplanned` section. They count like planned ones; Analytics shows the planned/unplanned split. |
 | During the week | **Log time** / ⏱ | Logs hands-on (`active`) and unattended (`passive`) time on a task. Planning asks for an estimate (`est`). Week notes, project pages and Analytics compare estimates with time spent. |
 | During the week | **Sync calendar** / 🕒 | Tasks with a set time (`[time:: 14:30]`) become Google Calendar events; moving or deleting an event changes the task back. Tasks for any time of the day stay out. Home shows your calendar events among the day's tasks. |
 | During the week | **Cancel task** / ✖ | Cancels a task that's no longer needed (optional reason). It moves to `## Done` as `[-]`, leaves every list, and is left out of goal progress — done ÷ (planned − cancelled). The week note, project page and Analytics count it as cancelled. |
-| Sunday | **Weekly review** | Scores each goal (achieved, partly, or missed, with the reason). Carries, returns, or drops unfinished tasks, and records the week's routine score, wins, lessons, and energy. Every question has ← Back; nothing is saved until the final *Save the review*. |
+| Sunday | **Weekly review** | Offers to log the time spent on done tasks that have none, then scores each goal (achieved, partly, or missed, with the reason). Carries, returns, or drops unfinished tasks, and records the week's routine score, wins, lessons, and energy. Every question has ← Back; nothing is saved until the final *Save the review*. |
 | Anytime | **New project**, **Register projects** | Adds projects. New project asks *Project* or *Routine project*; a routine project stands on its own (an area like Health) or belongs to an existing project (in its `Routines` sub-folder). |
 
 ## Data format
@@ -194,7 +196,8 @@ See *Routines* in [Tracker/Start here.md](Tracker/Start%20here.md).
 8. **Inbox note** (optional): `Tracker/Inbox.md` is never overwritten; if yours still has the old explanation at the top, copy the callout from the repo's `Tracker/Inbox.md`.
 9. **Google Calendar** (optional): fill in `calendar_client_id` / `calendar_client_secret` and run **Sync calendar** on the Mac — see *Start here → Google Calendar*.
 10. **Objectives** (optional): on a project page, **＋ Objective** creates the `## Objectives` section in that note. The `objective` property still works and is offered as the first objective.
-11. **iPhone**: nothing to install. Let the vault sync, then reopen Obsidian there.
+11. **Planning** (new note, copied by the update): Home now has only the buttons for doing the week; planning, the review and new projects are in `Tracker/Planning` (linked from Home).
+12. **iPhone**: nothing to install. Let the vault sync, then reopen Obsidian there.
 
 ## Settings
 

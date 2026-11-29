@@ -242,3 +242,26 @@
 .pt-time-modal input[data-k="text"] { width: 100%; }
 .pt-okr .pt-card-head { gap: 8px; }
 .pt-okr .pt-card-head .pt-mini:first-of-type { margin-left: auto; }
+
+/* calendar events as to-dos */
+.pt-event:has(.pt-event-check) { padding-left: 6px; }
+.pt-event-check { margin: 0 0.3em 0 0; align-self: center; }
+.pt-event.is-done .pt-event-title { text-decoration: line-through; color: var(--text-muted); }
+/* Home */
+.pt-tracked { font-size: var(--font-ui-small); color: var(--text-muted); white-space: nowrap; cursor: help; }
+.pt-btn-link { margin-left: auto; align-self: center; font-size: var(--font-ui-small); }
+.pt-mini-link { margin-left: auto; font-size: var(--font-ui-smaller); }
+.pt-next-week .pt-goal-head { margin-top: 8px; }
+/* Planning */
+.pt-tabs { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.pt-tab { font-size: var(--font-ui-small); }
+.pt-tab.is-active { background: var(--interactive-accent); color: var(--text-on-accent); }
+.pt-tab-link { margin-left: auto; font-size: var(--font-ui-small); }
+.pt-plan-card .pt-goal-head .pt-ai-btns { margin-left: auto; }
+.pt-plan-goalrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0 6px; }
+.pt-plan-goalrow .pt-ai-btns { margin-left: auto; }
+.pt-plan-sugg { margin: 4px 0 0 0; }
+.pt-plan-sugg .pt-mini { margin-left: 4px; }
+.pt-plan-backlog .pt-ai-row { border-top: none; padding: 2px 0; }
+.pt-est-check { margin-top: 8px; }
+.pt-time-modal select { width: 100%; }

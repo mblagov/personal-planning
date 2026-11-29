@@ -415,6 +415,7 @@ async function migratePriorities(app, cfg) {
   }
   return n;
 }
+const EVENTS_SEC = "Events"; // in week notes: calendar events ticked off on Home
 function weekPath(cfg, id) { return `${cfg.weeks_folder}/${id}.md`; }
 function weekFiles(app, cfg) {
   const pre = cfg.weeks_folder + "/";
@@ -431,13 +432,16 @@ function parseWeek(content) {
       goals.push({ item: g, line: g.line, raw: g.raw, text: g.desc, status: g.status, done: g.task && isDone(g), fields: g.fields, tasks: descendants(g).filter((t) => t.task) });
     }
   }
+  const events = [];
+  const es = findSection(lines, EVENTS_SEC);
+  if (es) for (const it of parseItems(lines, es.start, es.end)) if (it.task && it.fields.event) events.push({ id: String(it.fields.event).trim(), line: it.line, raw: it.raw, done: isDone(it), desc: it.desc, active: timeOf(it.fields).active || 0 });
   const review = {};
   const rs = findSection(lines, "Review");
   if (rs) for (let i = rs.start; i < rs.end; i++) {
     const m = lines[i].match(/^\s*(?:[-*]\s+)?([A-Za-z][\w ]*?)::\s*(.*)$/);
     if (m) review[m[1].trim().toLowerCase()] = m[2].trim();
   }
-  return { lines, goals, review };
+  return { lines, goals, review, events };
 }
 function scoreGoal(g) {
   if (g.done) return 100;
@@ -663,18 +667,24 @@ async function loadAll(app) {
     return m2.get(pp);
   };
   const scopeCtx = { cfg, projects };
+  const loose = new Map();
   for (const f of app.vault.getMarkdownFiles()) {
     if (f.path.startsWith(TRACKER_ROOT + "/")) continue;
     const p = projectOfPath(scopeCtx, f.path);
     if (!p) continue;
     const content = await app.vault.cachedRead(f);
-    if (!content.includes("[week::") && !content.includes("[from::")) continue;
+    if (!content.includes("[week::") && !content.includes("[from::") && !content.includes("[active::")) continue;
     const flines = content.split("\n"), us = findSection(flines, UNPLANNED_SEC);
     for (const it of parseItems(flines)) {
       if (!it.task) continue;
       const wk = weekIds(it.fields.week)[0] || null;
       const from = weekIds(it.fields.from);
-      if (!wk && !from.length) continue;
+      if (!wk && !from.length) {
+        // done outside a week's plan, with time logged: counts in that week's tracked time (routines are counted on their own)
+        const act = isDone(it) && !p.routine ? timeOf(it.fields).active : 0, on = act && getDate(it.raw, "done");
+        if (on) { const lw = weekId(m(on, "YYYY-MM-DD")); loose.set(lw, (loose.get(lw) || 0) + act); }
+        continue;
+      }
       const t = { path: f.path, line: it.line, raw: it.raw, body: it.body, text: it.body, status: it.status, fields: it.fields, desc: it.desc, week: wk, from, projectPath: p.path,
         unplannedIn: weekIds(it.fields.unplanned), inUnplanned: !!(us && it.line >= us.start && it.line < us.end) };
       if (wk) bucket(wk, p.path).here.push(t);
@@ -696,7 +706,7 @@ async function loadAll(app) {
     weeks.push(w);
   }
   // weeks that only have picked tasks (no week note yet)
-  for (const wid of sel.keys()) if (!seen.has(wid) && weekStart(wid)) { seen.add(wid); weeks.push({ id: wid, path: weekPath(cfg, wid), file: null, virtual: true, status: "planned", goals: [], review: {}, lines: [] }); }
+  for (const wid of sel.keys()) if (!seen.has(wid) && weekStart(wid)) { seen.add(wid); weeks.push({ id: wid, path: weekPath(cfg, wid), file: null, virtual: true, status: "planned", goals: [], review: {}, lines: [], events: [] }); }
   weeks.sort((a, b) => a.id.localeCompare(b.id));
   for (const w of weeks) attachSelections(w, sel.get(w.id), byPath);
   const inbox = { path: cfg.inbox, open: 0, free: 0, review: !!(await loadSnap(app)) };
@@ -706,8 +716,10 @@ async function loadAll(app) {
     inbox.open = items.length;
     inbox.free = inboxFree((await app.vault.cachedRead(ib)).split("\n")).idx.length;
   }
-  const d = computeStats({ app, cfg, projects, byPath, weeks, sel, inbox, today: m(), curId: weekId(m()) });
+  const d = computeStats({ app, cfg, projects, byPath, weeks, sel, inbox, today: m(), curId: weekId(m()), loose });
   loadRoutines(d, linesByPath);
+  d.eventsDone = new Map();
+  for (const w of weeks) for (const e of w.events || []) if (e.done) d.eventsDone.set(e.id, e);
   return d;
 }
 
@@ -870,6 +882,24 @@ function tSum(d, ids, pp = null) {
   const out = T0();
   for (const id of ids) { const pm = d.time && d.time.get(id); if (!pm) continue; for (const [k, a] of pm) if (!pp || k === pp) for (const f of Object.keys(out)) out[f] += a[f]; }
   return out;
+}
+/** Time tracked in a week (minutes): hands-on time logged on tasks picked for it, on other tasks done that week,
+ *  routines (logged, or their estimate) and calendar events ticked off. */
+function weekTracked(d, wid) {
+  const tasks = tSum(d, [wid]).active;
+  const other = (d.loose && d.loose.get(wid)) || 0;
+  const rw = d.routineWeeks && d.routineWeeks.get(wid);
+  const routines = rw ? rw.mins : 0;
+  const w = d.weekMap && d.weekMap.get(wid);
+  const events = w ? sum((w.events || []).filter((e) => e.done).map((e) => e.active)) : 0;
+  return { tasks, other, routines, events, total: tasks + other + routines + events };
+}
+const trackedTitle = (a) => [`tasks picked for the week ${fmtDur(a.tasks) || "0m"}`, a.other ? `other tasks done ${fmtDur(a.other)}` : "", a.routines ? `routines ${fmtDur(a.routines)}` : "", a.events ? `calendar events ${fmtDur(a.events)}` : ""].filter(Boolean).join(" · ");
+/** Real capacity: average time tracked per week over the last n weeks before `before` that have any. */
+function capacity(d, before, n = 4) {
+  const ids = [...new Set([...d.weeks.map((w) => w.id), ...(d.routineWeeks ? d.routineWeeks.keys() : []), ...(d.loose ? d.loose.keys() : [])])].filter((x) => x < before).sort();
+  const vals = ids.map((id) => weekTracked(d, id).total).filter((v) => v > 0).slice(-n);
+  return vals.length ? { avg: Math.round(mean(vals)), weeks: vals.length } : null;
 }
 /** Actual hands-on time as % of the estimate, over done tasks that have both (100% = spot on, 150% = took 1.5×). */
 const tAcc = (a) => (a.doneEst ? Math.round((100 * a.doneActive) / a.doneEst) : null);
@@ -2937,7 +2967,7 @@ async function cmdPlan(env, forcedId) {
     };
     const opts = [];
     if (n) opts.push([`✔ Done planning — ${n} goal${n === 1 ? "" : "s"}${n < cfg.goals_min ? ` (aim for ${cfg.goals_min}–${cfg.goals_max})` : ""}`, { a: "done" }]);
-    for (const [path, i] of goalByProject) opts.push([`● ${data.byPath.get(path)?.name} — ${week.goals[i].text}  · ${pickedOpen(path)} task(s) · add more`, { a: "tasks", path, i }]);
+    for (const [path, i] of goalByProject) opts.push([`● ${data.byPath.get(path)?.name} — ${week.goals[i].text}  · ${pickedOpen(path)} task(s) · add tasks / edit goal`, { a: "tasks", path, i }]);
     for (const p of noGoal) opts.push([`◐ ${p.name} — ${pickedOpen(p.path)} task(s) picked, no goal yet`, { a: "goal", p }]);
     for (const p of fresh) opts.push([`${p.name}  ·  ${meta(p)}`, { a: "goal", p }]);
     opts.push(["＋ Activate a backlog project…", { a: "activate" }], ["＋ New project…", { a: "new" }]);
@@ -2946,8 +2976,12 @@ async function cmdPlan(env, forcedId) {
     const c = await env.suggest(opts.map((o) => o[0]), opts.map((o) => o[1]), header);
     if (c === null || c === undefined || c.a === "done") break;
     if (c.a === "tasks") {
-      const p = data.byPath.get(c.path);
-      await pickTasks(env, p, `${p.name} · tasks for “${week.goals[c.i].text}”`, target);
+      const p = data.byPath.get(c.path), g = week.goals[c.i];
+      const what = await env.suggest([`＋ Add or pick tasks (${pickedOpen(c.path)} now)`, "✎ Edit the goal", "← Back"], ["tasks", "edit", "back"], `${p.name} — 🎯 ${g.text}`);
+      if (what === "edit") {
+        const nt = oneLine(await env.prompt(`${p.name}: what will be true by Sunday?`, g.text));
+        if (nt && nt !== g.text) { await goalAction(env, "edit", target, { raw: g.raw, text: nt }); env.notice(`🎯 ${nt}`); }
+      } else if (what === "tasks") await pickTasks(env, p, `${p.name} · tasks for “${g.text}”`, target);
       data = await loadAll(app);
       continue;
     }
@@ -3111,6 +3145,22 @@ async function cmdReview(env, forcedId, { thenPlan = true } = {}) {
   const wlink = linkTo(app, wp, wp);
   const nextId = shiftWeek(id, 1);
   d = await loadAll(app);
+  // Time spent first: done tasks without it would leave the week's picture of where the time went incomplete.
+  const noTime = doneWithoutTime(d, id);
+  if (noTime.length) {
+    const go = await env.suggest([`⏱ Log the time now, one by one (${noTime.length} task${noTime.length > 1 ? "s" : ""})`, "Skip — review without it"], [true, false], `${id}: ${noTime.length} done task(s) have no time spent logged`);
+    if (go) {
+      let n = 0;
+      for (const { t, p } of noTime) {
+        const m = await askDuration(env, `⏱ Hands-on time spent on “${t.desc}”${p ? ` (${p.name})` : ""} — e.g. 45m, 1h30m · empty = skip · Esc = stop`, "");
+        if (m === undefined) break;
+        if (!m) continue;
+        await editLines(app, t.path, (ls) => { const k = locateRaw(ls, t.raw, t.line); if (k >= 0) { ls[k] = setTime(ls[k], "active", m); n++; } });
+      }
+      if (n) env.notice(`⏱ Time logged on ${n} task(s).`);
+      d = await loadAll(app);
+    }
+  }
   const w0 = d.weekMap.get(id), count = w0.goals.length;
   const rw0 = d.routineWeeks.get(id), rp0 = rPct(rw0);
   const rLine = rw0 && rp0 !== null ? `${rp0}% (${rw0.done}/${rw0.done + rw0.missed} done, ${rw0.missed} missed${rw0.mins ? `, ⏱ ${fmtDur(rw0.mins)}` : ""})` : null;
@@ -3368,7 +3418,7 @@ function toTaskItem(d, t) {
   it.overdue = isOpen(t) && (!!(it.due && it.due < today) || !!(it.scheduled && it.scheduled < today));
   return it;
 }
-function taskRow(d, t, { showProject = true, done = false, keep = false } = {}) {
+function taskRow(d, t, { showProject = true, done = false, keep = false, unplan = null } = {}) {
   const m = getMoment();
   const chip = (emoji, iso, cls = "") => `<span class="pt-chip ${cls}">${emoji} ${iso === d.today.format("YYYY-MM-DD") ? "today" : m(iso, "YYYY-MM-DD").format("ddd D MMM")}</span>`;
   const chips = [];
@@ -3390,6 +3440,7 @@ function taskRow(d, t, { showProject = true, done = false, keep = false } = {}) 
     ${done ? "" : `<button class="pt-task-btn clickable-icon" data-act="clock" data-clock="${t.clock ? esc(parseFields(t.text).time || "") : ""}" title="Set time of day (goes to Google Calendar) or any time" aria-label="Set time">🕒</button>`}
     <button class="pt-task-btn clickable-icon" data-act="time" title="Estimate and time spent" aria-label="Time">⏱</button>
     <button class="pt-task-btn clickable-icon" data-act="edit" title="Edit dates and priority" aria-label="Edit">✎</button>
+    ${unplan && !done ? `<button class="pt-task-btn clickable-icon" data-act="unplan" data-week="${esc(unplan)}" title="Not this week — back to the project's backlog" aria-label="Back to backlog">↩</button>` : ""}
     ${done ? "" : `<button class="pt-task-btn clickable-icon" data-act="cancel" title="Cancel — not done, left out of the scores" aria-label="Cancel task">✖</button>`}
     <button class="pt-task-btn clickable-icon" data-act="open" title="Open the note" aria-label="Open">↗</button>
   </div>`;
@@ -3408,15 +3459,51 @@ function calNote(d) {
   const at = d.cal && d.cal.lastSync;
   return ` <span class="pt-muted pt-cal-note">· 📆 ${at ? `synced ${agoText(at)}` : "not synced yet"} <button class="pt-mini" data-cal="sync" title="Sync timed tasks with Google Calendar">Sync</button></span>`;
 }
-function eventRow(e) {
+function eventRow(e, d, iso) {
   const when = e.allDay ? "all day" : `${fmtClock(e.start)}–${fmtClock(e.end)}`;
-  return `<div class="pt-event${e.allDay ? " is-allday" : ""}"><span class="pt-event-time">${when}</span><span class="pt-event-title">${e.link ? `<a href="${esc(e.link)}" class="external-link">${esc(e.title)}</a>` : esc(e.title)}</span><span class="pt-muted">📆</span></div>`;
+  // the event is a to-do too: ticking it writes a done line to the week note (with its length as time spent)
+  const day = e.allDay ? iso || e.date : e.date;
+  const key = e.id ? eventKey(e, day) : "";
+  const done = !!(key && d && d.eventsDone && d.eventsDone.has(key));
+  const box = key ? `<input type="checkbox" class="task-list-item-checkbox pt-event-check" aria-label="Done" data-event="${esc(JSON.stringify({ id: key, title: e.title, date: day, start: e.allDay ? null : e.start, end: e.allDay ? null : e.end }))}"${done ? " checked" : ""}>` : "";
+  return `<div class="pt-event${e.allDay ? " is-allday" : ""}${done ? " is-done" : ""}">${box}<span class="pt-event-time">${when}</span><span class="pt-event-title">${e.link ? `<a href="${esc(e.link)}" class="external-link">${esc(e.title)}</a>` : esc(e.title)}</span><span class="pt-muted">📆</span></div>`;
+}
+/** A multi-day all-day event is ticked once per day: its id plus the day. Other events: the id (one per occurrence). */
+function eventKey(e, day) {
+  return e.allDay && e.endDate && e.endDate !== e.date ? `${e.id}@${day}` : e.id;
+}
+/** Tick / untick a calendar event: a done line under ## Events in the week note of the event's day. ev = {id, title, date, start, end}. */
+async function setEventDone(app, ev, done, today) {
+  const cfg = getConfig(app);
+  if (!ev || !ev.id || !/^\d{4}-\d{2}-\d{2}$/.test(String(ev.date))) throw new Error("not a calendar event");
+  const wid = weekId(getMoment()(ev.date, "YYYY-MM-DD"));
+  const wp = await ensureWeek(app, cfg, wid);
+  const id = String(ev.id).trim();
+  await editLines(app, wp, (ls) => {
+    const sec = findSection(ls, EVENTS_SEC);
+    const mine = (it) => it.task && String(it.fields.event || "").trim() === id;
+    const old = sec ? parseItems(ls, sec.start, sec.end).filter(mine) : [];
+    for (const it of old.reverse()) ls.splice(it.line, 1);
+    if (!done) return;
+    const title = cleanText(ev.title).replace(/[\[\]]/g, "") || "(busy)";
+    const mins = Number.isFinite(ev.start) && Number.isFinite(ev.end) && ev.end > ev.start ? ev.end - ev.start : 0;
+    let line = `- [x] ${Number.isFinite(ev.start) ? `${fmtClock(ev.start)} ` : ""}${title} [event:: ${id}]`;
+    if (mins) line = setTime(line, "active", mins);
+    line = `${line} ⏳ ${ev.date} ✅ ${today}`;
+    if (findSection(ls, EVENTS_SEC)) insertIntoSection(ls, EVENTS_SEC, [line]);
+    else {
+      const notes = findSection(ls, "Notes");
+      if (notes) ls.splice(notes.head, 0, `## ${EVENTS_SEC}`, line, "");
+      else insertIntoSection(ls, EVENTS_SEC, [line]);
+    }
+  });
+  return wp;
 }
 /** A day: all-day events, then timed tasks and events in time order, then tasks for any time of the day. */
-function dayList(d, tasks, evs, today) {
-  const timed = [...tasks.filter((t) => t.clock).map((t) => ({ at: t.clock.start, html: taskRow(d, t) })), ...evs.filter((e) => !e.allDay).map((e) => ({ at: e.start, html: eventRow(e) }))].sort((a, b) => a.at - b.at);
+function dayList(d, tasks, evs, today, iso) {
+  const timed = [...tasks.filter((t) => t.clock).map((t) => ({ at: t.clock.start, html: taskRow(d, t) })), ...evs.filter((e) => !e.allDay).map((e) => ({ at: e.start, html: eventRow(e, d, iso) }))].sort((a, b) => a.at - b.at);
   const rest = tasks.filter((t) => !t.clock);
-  let h = evs.filter((e) => e.allDay).map(eventRow).join("") + timed.map((x) => x.html).join("");
+  let h = evs.filter((e) => e.allDay).map((e) => eventRow(e, d, iso)).join("") + timed.map((x) => x.html).join("");
   if (rest.length && timed.length && today) h += `<div class="pt-day pt-anytime-head">Any time today</div>`;
   return h + rest.map((t) => taskRow(d, t)).join("");
 }
@@ -3431,7 +3518,7 @@ function renderTaskWidgets(d, tasks) {
   else {
     const evToday = calEvents(d, c.todayIso);
     h += `<div class="pt-sub">Today${c.today.length ? ` <span class="pt-count">${c.today.length}</span>` : ""}${calNote(d)}</div>`;
-    h += c.today.length || evToday.length ? dayList(d, c.today, evToday, true) : `<div class="pt-empty">Nothing scheduled or due today.</div>`;
+    h += c.today.length || evToday.length ? dayList(d, c.today, evToday, true, c.todayIso) : `<div class="pt-empty">Nothing scheduled or due today.</div>`;
     if (d.routines.some((r) => r.project.status === "active")) {
       const rw = d.routineWeeks.get(d.curId), rp = rPct(rw), avg = routineAvg(d, d.curId, 4);
       const multi = new Set(c.routines.map((t) => t.project.path)).size > 1;
@@ -3447,7 +3534,7 @@ function renderTaskWidgets(d, tasks) {
       for (const day of laterDays) {
         const ts = c.later.filter((t) => t.when === day), evs = calEvents(d, day);
         if (!ts.length && !evs.length) continue;
-        h += `<div class="pt-day">${m(day, "YYYY-MM-DD").format("dddd D MMM")}</div>` + dayList(d, ts, evs, false);
+        h += `<div class="pt-day">${m(day, "YYYY-MM-DD").format("dddd D MMM")}</div>` + dayList(d, ts, evs, false, day);
       }
     }
   }
@@ -3805,9 +3892,9 @@ async function syncCalendar(env, { quiet = false } = {}) {
   for (const calId of show) {
     for (const e of await gcalList(env, cfg, calId, { timeMin: `${isoAdd(today, -1)}T00:00:00Z`, timeMax: `${isoAdd(today, days + 2)}T00:00:00Z`, orderBy: "startTime" })) {
       if (e.status === "cancelled" || (e.extendedProperties && e.extendedProperties.private && e.extendedProperties.private.ptrack)) continue;
-      if (e.start.date) { items.push({ title: e.summary || "(busy)", date: e.start.date, endDate: isoAdd(e.end.date, -1), allDay: true, link: e.htmlLink || "" }); continue; }
+      if (e.start.date) { items.push({ id: e.id, title: e.summary || "(busy)", date: e.start.date, endDate: isoAdd(e.end.date, -1), allDay: true, link: e.htmlLink || "" }); continue; }
       const a = localParts(e.start.dateTime, tz), b = localParts(e.end.dateTime, tz);
-      items.push({ title: e.summary || "(busy)", date: a.date, start: a.min, end: b.date === a.date ? b.min : 1440, allDay: false, link: e.htmlLink || "" });
+      items.push({ id: e.id, title: e.summary || "(busy)", date: a.date, start: a.min, end: b.date === a.date ? b.min : 1440, allDay: false, link: e.htmlLink || "" });
     }
   }
   res.events = items.length;
@@ -3956,29 +4043,55 @@ function neglected(d) {
 function renderHome(d, opts = {}) {
   const w = d.weekMap.get(d.curId);
   let h = `<div class="pt">`;
-  h += buttons([["Capture", "Capture"], ["Process inbox", "Process inbox"], ["Plan week", "Plan week", true], ["Add tasks", "Add tasks"], ["Weekly review", "Weekly review"], ["New project", "New project"]]);
+  // Home is for doing: capture, process, add tasks. Planning, reviews and checks live in the Planning view.
+  h += buttons([["Capture", "Capture"], ["Process inbox", "Process inbox"], ["Add tasks (unplanned)", "Add tasks"]])
+    .replace(`<div class="pt-actions">`, `<div class="pt-actions"><button class="pt-btn mod-cta" data-addtask="1" title="Add a task to a project: day, deadline, estimate">＋ Add task</button>`)
+    .replace(/<\/div>$/, `${link(PLANNING_PATH, "🗓 Planning →", "pt-btn-link")}</div>`);
   const daysLeft = 7 - d.today.isoWeekday();
-  h += `<div class="pt-card"><div class="pt-card-head"><span class="pt-h">This week</span><span class="pt-muted">${w ? link(w.path, `${d.curId} · ${weekRange(d.curId)}`) : `${d.curId} · ${weekRange(d.curId)}`}</span></div>`;
+  const tr = weekTracked(d, d.curId);
+  h += `<div class="pt-card"><div class="pt-card-head"><span class="pt-h">This week</span><span class="pt-muted">${w ? link(w.path, `${d.curId} · ${weekRange(d.curId)}`) : `${d.curId} · ${weekRange(d.curId)}`}</span><span class="pt-tracked" title="${esc(trackedTitle(tr))}">⏱ ${fmtDur(tr.total) || "0m"} tracked</span></div>`;
   if (w && w.goals.length) {
     h += `<div class="pt-summary">${w.m.achieved}/${w.m.goals} goals done · ${w.m.done}/${w.m.planned} tasks · ${w.status === "reviewed" ? "reviewed" : daysLeft ? `${daysLeft} day${daysLeft > 1 ? "s" : ""} left` : "last day"}</div>`;
     h += goalRows(d, w, { compact: true, reorder: true });
-  } else h += `<div class="pt-empty">No plan for this week yet — hit <b>Plan week</b>.</div>`;
+  } else h += `<div class="pt-empty">No plan for this week yet — set it up in ${link(PLANNING_PATH, "Planning")}.</div>`;
   h += `</div>`;
   if (opts.tasks) h += renderTaskWidgets(d, opts.tasks);
-  h += `<div class="pt-grid3">`;
+  h += nextWeekCard(d);
   h += `<div class="pt-card"><div class="pt-h">Inbox</div><div class="pt-big">${d.inbox.open}</div><div class="pt-muted">${d.inbox.free ? `+ ${d.inbox.free} line(s) of notes · ` : ""}${d.inbox.review ? `${link(REVIEW_PATH, "✔ classified — review & apply", "pt-warn")} · ` : ""}${link(d.inbox.path, "open inbox")}</div></div>`;
-  const ids = timeline(d, 8);
-  const lw = lastClosedWeek(d);
-  h += `<div class="pt-card"><div class="pt-h">Momentum · 8 weeks</div>${sparkline(d, ids)}<div class="pt-muted">${lw ? `last week ${lw.m.avg}% avg goal score` : "no history yet"}</div></div>`;
-  const att = [];
-  const unrev = d.weeks.filter((x) => x.id < d.curId && x.status !== "reviewed" && x.goals.length);
-  for (const x of unrev.slice(-2)) att.push(`${link(x.path, x.id)} not reviewed`);
-  for (const p of neglected(d).slice(0, 5)) att.push(`${link(p.path, p.name)} <span class="pt-muted">P${p.priority} · not in this week's plan</span>`);
-  h += `<div class="pt-card"><div class="pt-h">Needs attention</div>${att.length ? `<ul class="pt-list">${att.map((a) => `<li>${a}</li>`).join("")}</ul>` : `<div class="pt-muted">Nothing — nice.</div>`}</div>`;
-  h += `</div>`;
   const act = d.projects.filter((p) => p.status === "active" && !p.routine).length, back = d.projects.filter((p) => p.status === "backlog" && !p.routine).length;
   const nr = d.routines.filter((r) => r.project.status === "active").length;
-  h += `<div class="pt-foot pt-muted">${act} active · ${back} backlog projects${nr ? ` · ${nr} routines` : ""} · ${link(ACTIVE_PATH, "Active projects →")} · ${link(PROJECTS_PATH, "Projects & priorities →")} · ${link("Tracker/Analytics.md", "Analytics →")}</div>`;
+  h += `<div class="pt-foot pt-muted">${act} active · ${back} backlog projects${nr ? ` · ${nr} routines` : ""} · ${link(PLANNING_PATH, "Planning →")} · ${link(ACTIVE_PATH, "Active projects →")} · ${link(PROJECTS_PATH, "Projects & priorities →")} · ${link("Tracker/Analytics.md", "Analytics →")}</div>`;
+  return h + `</div>`;
+}
+/** Done tasks of a week without time spent — log it so the week shows where the time really went. */
+function doneWithoutTime(d, wid) {
+  const out = [];
+  for (const [pp, b] of d.sel.get(wid) || new Map()) for (const t of b.here) if (isDone(t) && !timeOf(t.fields).active) out.push({ t, p: d.byPath.get(pp) });
+  return out;
+}
+function noTimeCard(d, wid) {
+  const xs = doneWithoutTime(d, wid);
+  if (!xs.length) return "";
+  return `<div class="pt-card pt-card-alert"><div class="pt-card-head"><span class="pt-h">⏱ Done without time spent</span><span class="pt-muted">${xs.length} task(s) — log it with ⏱ to see where your time went</span></div>`
+    + xs.map(({ t, p }) => taskRow(d, Object.assign(toTaskItem(d, t), { project: p, group: p ? p.name : "" }), { done: true })).join("") + `</div>`;
+}
+/** Open tasks planned for a week that have no estimate. */
+function withoutEstimate(d, wid, pp) {
+  const b = d.sel.get(wid) && d.sel.get(wid).get(pp);
+  return b ? b.here.filter((t) => isOpen(t) && !timeOf(t.fields).est) : [];
+}
+/** Home, below this week: next week's goals with the tasks already picked for it. */
+function nextWeekCard(d) {
+  const nid = shiftWeek(d.curId, 1), w = d.weekMap.get(nid);
+  const rows = planRows(d, nid).filter((r) => r.goal || r.tasks.length);
+  let h = `<div class="pt-card pt-next-week"><div class="pt-card-head"><span class="pt-h">Next week</span><span class="pt-muted">${w && !w.virtual ? link(w.path, `${nid} · ${weekRange(nid)}`) : `${nid} · ${weekRange(nid)}`}</span>${link(PLANNING_PATH, "plan it →", "pt-mini-link")}</div>`;
+  if (!rows.length) return h + `<div class="pt-empty">Nothing planned yet — draft goals and tasks in ${link(PLANNING_PATH, "Planning")}.</div></div>`;
+  const est = sum(rows.map((r) => r.est));
+  h += `<div class="pt-summary">${rows.filter((r) => r.goal).length} goal(s) · ${sum(rows.map((r) => r.open.length))} task(s)${est ? ` · ≈ ${fmtDur(est)}` : ""}</div>`;
+  for (const r of rows) {
+    h += `<div class="pt-goal-head">${link(r.p.path, r.p.name, "pt-proj")}<span class="pt-goal-text">${r.goal ? `🎯 ${esc(r.goal.text)}` : `<span class="pt-muted">no goal yet</span>`}</span></div>`;
+    h += r.open.map((t) => taskRow(d, Object.assign(toTaskItem(d, t), { project: r.p, group: r.p.name }), { showProject: false, keep: true })).join("");
+  }
   return h + `</div>`;
 }
 
@@ -3990,12 +4103,13 @@ function renderWeek(d, path, opts = {}) {
   const state = w.status === "reviewed" ? "reviewed" : past ? "awaiting review" : isCur ? (daysLeft ? `${daysLeft} day${daysLeft > 1 ? "s" : ""} left` : "review tonight") : "upcoming";
   let h = `<div class="pt">`;
   const outside = opts.completions ? opts.completions[w.id] || 0 : null;
-  h += `<div class="pt-kpis">${kpi("Goals achieved", `${w.m.achieved}<span class="pt-of">/${w.m.goals}</span>`)}${kpi("Avg goal progress", w.m.avg === null ? "–" : `${w.m.avg}%`)}${kpi("Tasks done", `${w.m.done}<span class="pt-of">/${w.m.planned}</span>`, w.m.cancelled ? `✖ ${w.m.cancelled} cancelled, not counted` : "")}${outside === null ? "" : kpi("Done outside goals", outside, "✅ elsewhere in the vault")}${mixKpi("Unplanned tasks", mixSum(d, [w.id]))}${timeKpi("Time", tSum(d, [w.id]))}${routineKpi(d, w.id)}${kpi("Status", esc(state))}</div>`;
+  h += `<div class="pt-kpis">${kpi("Goals achieved", `${w.m.achieved}<span class="pt-of">/${w.m.goals}</span>`)}${kpi("Avg goal progress", w.m.avg === null ? "–" : `${w.m.avg}%`)}${kpi("Tasks done", `${w.m.done}<span class="pt-of">/${w.m.planned}</span>`, w.m.cancelled ? `✖ ${w.m.cancelled} cancelled, not counted` : "")}${outside === null ? "" : kpi("Done outside goals", outside, "✅ elsewhere in the vault")}${mixKpi("Unplanned tasks", mixSum(d, [w.id]))}${timeKpi("Time", tSum(d, [w.id]))}${(() => { const tr = weekTracked(d, w.id); return kpi("⏱ Tracked", fmtDur(tr.total) || "0m", esc(trackedTitle(tr))); })()}${routineKpi(d, w.id)}${kpi("Status", esc(state))}</div>`;
   const btn = [];
   if (w.status !== "reviewed" && (isCur || past)) btn.push(["Weekly review", "Weekly review", true]);
   if (!past) btn.push(["Plan / add goals", "Plan week"], ["Plan a project", "Plan project"]);
   if (isCur) btn.push(["Add tasks (unplanned)", "Add tasks"]);
   if (btn.length) h += buttons(btn);
+  if (!w.virtual && (isCur || past)) h += noTimeCard(d, w.id);
   h += weekTaskList(d, w);
   h += routineWeekCard(d, w.id);
   return h + `</div>`;
@@ -4124,23 +4238,325 @@ function weekTaskList(d, w) {
  * "＋ Add task" on a project page: one task per line, with a ➕ created date (and the task_tag), an optional 📅 deadline,
  * into ## Backlog — or ## Planned for this week. */
 const cleanText = (s) => String(s || "").replace(/\s+/g, " ").trim();
-async function addProjectTask(env, path, text, { due = "", week = false } = {}) {
+/** opts: due / scheduled (YYYY-MM-DD), est ("1h30m"), time ("14:30" or "14:30-15:30"),
+ *  week: false = backlog, true = this week, or a week id ("2026-W49") → ## Planned with [week::]. */
+async function addProjectTask(env, path, text, { due = "", scheduled = "", est = "", time = "", week = false } = {}) {
   const { app } = env, cfg = getConfig(app);
   const p = listProjects(app, cfg).find((x) => x.path === path);
   if (!p) throw new Error("not a tracked project");
   const descs = String(text || "").split(/\r?\n/).map((l) => cleanText(l.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[.\]\s*)?/, ""))).filter(Boolean);
   if (!descs.length) throw new Error("type the task first");
-  due = cleanText(due);
+  due = cleanText(due); scheduled = cleanText(scheduled); est = cleanText(est); time = cleanText(time);
   if (due && !/^\d{4}-\d{2}-\d{2}$/.test(due)) throw new Error("the deadline must be a date like 2026-12-31");
-  const today = env.moment().format("YYYY-MM-DD"), wid = weekId(env.moment());
+  if (scheduled && !/^\d{4}-\d{2}-\d{2}$/.test(scheduled)) throw new Error("the scheduled day must be a date like 2026-12-31");
+  const estMin = est ? parseDur(est) : null;
+  if (est && estMin === null) throw new Error(`“${est}” isn't a duration — use e.g. 45m, 2h, 1h30m`);
+  if (time && !parseClockRange(time)) throw new Error(`“${time}” isn't a time — use e.g. 14:30 or 14:30-15:30`);
+  if (time && !scheduled && !due) throw new Error("a set time needs a day — pick the scheduled day too");
+  const today = env.moment().format("YYYY-MM-DD"), cur = weekId(env.moment());
+  const wid = week === true ? cur : week && weekStart(String(week)) ? String(week) : null;
   const lines = descs.map((d) => {
     let l = newTask(cfg, `- [ ] ${d}`, today);
-    if (week) l = setField(l, "week", wid);
-    return due ? setDate(l, "due", due) : l;
+    if (wid) l = setField(l, "week", wid);
+    if (estMin) l = setTime(l, "est", estMin);
+    if (scheduled) l = setDate(l, "scheduled", scheduled);
+    if (due) l = setDate(l, "due", due);
+    if (time) l = setClock(l, time);
+    return l;
   });
-  await addToSection(app, path, week ? PLANNED_SEC : "Backlog", lines);
+  await addToSection(app, path, wid ? PLANNED_SEC : "Backlog", lines);
   const what = descs.length === 1 ? `“${descs[0]}”` : `${descs.length} tasks`;
-  return `Added ${what} to ${week ? `this week (${wid})` : "the backlog"}${due ? ` · 📅 ${due}` : ""}`;
+  const bits = [scheduled && `⏳ ${scheduled}`, due && `📅 ${due}`, estMin && `≈ ${fmtDur(estMin)}`, time && `🕒 ${time}`].filter(Boolean);
+  const where = !wid ? "the backlog" : wid === cur ? `this week (${wid})` : wid === shiftWeek(cur, 1) ? `next week (${wid})` : wid;
+  const off = wid && scheduled && weekId(env.moment(scheduled, "YYYY-MM-DD")) !== wid ? ` — note: ⏳ ${scheduled} isn't in ${wid}` : "";
+  return `Added ${what} to ${where}${bits.length ? ` · ${bits.join(" · ")}` : ""}${off}`;
+}
+/** Projects to choose from when adding a task outside a project page: active first, by priority. */
+function projectChoices(app) {
+  const cfg = getConfig(app);
+  const rank = { active: 0, backlog: 1 };
+  return listProjects(app, cfg).filter((p) => p.status !== "done" && p.status !== "archived")
+    .sort((a, b) => (rank[a.status] ?? 2) - (rank[b.status] ?? 2) || projPrioRank(a) - projPrioRank(b) || a.name.localeCompare(b.name))
+    .map((p) => ({ path: p.path, name: p.name, label: `${p.routine ? "🔁 " : ""}${p.name}${p.status !== "active" ? ` · ${p.status}` : ""} · P${p.priority}` }));
+}
+
+/* ------------------------------------------------------------------ planning: goals and tasks for a week, from the Planning view */
+
+/** Goals: set (a = {project, text}), edit (a = {raw, text}), remove (a = {raw}) in week `wid`. Returns a message. */
+async function goalAction(env, act, wid, a = {}) {
+  const { app } = env, cfg = getConfig(app);
+  if (!weekStart(String(wid))) throw new Error("no week given");
+  const text = oneLine(cleanText(a.text)).replace(/^🎯\s*/u, "");
+  if (act === "set") {
+    if (!text) throw new Error("type the goal first");
+    const wp = await ensureWeek(app, cfg, wid);
+    const projects = listProjects(app, cfg);
+    if (!projects.some((x) => x.path === a.project)) throw new Error("not a tracked project");
+    const has = parseWeek(await readPath(app, wp)).goals.some((g) => resolveProject(app, g.fields.project, wp, projects) === a.project);
+    if (has) throw new Error("this project already has a goal that week — edit it instead");
+    await addGoal(app, wp, text, a.project, []);
+    return `🎯 Goal set for ${wid}: ${text}`;
+  }
+  const wp = weekPath(cfg, wid);
+  if (!app.vault.getAbstractFileByPath(wp)) throw new Error(`no week note for ${wid}`);
+  let ok = false, nested = false;
+  await editLines(app, wp, (ls) => {
+    const g = parseWeek(ls.join("\n")).goals.find((x) => x.raw === a.raw);
+    if (!g) return;
+    if (act === "edit") {
+      if (!text) return;
+      ls[g.line] = goalLineWithText(g.raw, text);
+      ok = true;
+    } else if (act === "remove") {
+      const end = blockEnd(ls, g.item);
+      if (end - g.line > 1 && ls.slice(g.line + 1, end).some((l) => /^\s*[-*+]\s+\[/.test(l))) { nested = true; return; }
+      ls.splice(g.line, end - g.line);
+      ok = true;
+    }
+  });
+  if (nested) throw new Error("this goal has tasks written under it in the week note — remove it there");
+  if (!ok) throw new Error(act === "edit" && !text ? "type the goal first" : "that goal changed in the week note since — try again");
+  return act === "edit" ? `🎯 Goal updated: ${text}` : "Goal removed (its tasks stay planned for the week)";
+}
+/** The goal line with a new text; its [fields] and any Tasks signifiers stay. */
+function goalLineWithText(raw, text) {
+  const pre = raw.match(/^\s*[-*+]\s+(?:\[.\]\s+)?/)[0];
+  const { head, meta } = splitMeta(raw);
+  const fields = [...head.matchAll(/\[[^\[\]]+::[^\[\]]*(?:\[\[[^\]]*\]\][^\[\]]*)*\]/g)].map((m) => m[0]);
+  return joinMeta(`${pre}🎯 ${text}${fields.length ? " " + fields.join(" ") : ""}`, meta);
+}
+/** Tasks: pick a backlog task for week `wid` (a = {project, raw}), or send a planned one back to the backlog (unplan). */
+async function planAction(env, act, wid, a = {}) {
+  const { app } = env;
+  if (act === "pick") {
+    const block = await takeBacklogItem(app, a.project, a.raw);
+    if (!block) throw new Error("that task changed in the project note since — try again");
+    block[0] = planLine(block[0], wid);
+    await addPlanned(app, a.project, block);
+    return `Planned for ${wid}: ${taskDesc(block[0])}${timeOf(block[0]).est ? "" : " — set its estimate with ⏱"}`;
+  }
+  if (act === "unplan") {
+    let ok = false;
+    let desc = "";
+    await editLines(app, a.path, (ls) => {
+      const has = (l) => l !== undefined && (a.raw ? l === a.raw : /^\s*[-*+]\s+\[.\]/.test(l) && l.endsWith(String(a.text)));
+      const hint = Number(a.line);
+      const k = has(ls[hint]) ? hint : ls.findIndex(has);
+      if (k < 0) return;
+      const it = parseItems(ls, k, k + 1)[0];
+      if (!it || !it.task || weekIds(it.fields.week)[0] !== wid) return;
+      desc = it.desc;
+      const end = blockEnd(ls, it);
+      const block = dedent(ls.slice(k, end), it.ws).filter((l) => l.trim() !== "");
+      block[0] = setDate(setField(block[0], "week", null), "scheduled", null);
+      ls.splice(k, end - k);
+      insertIntoProjectSection(ls, "Backlog", block);
+      ok = true;
+    });
+    if (!ok) throw new Error("that task changed since — try again");
+    return `Back to the backlog: ${desc}`;
+  }
+  throw new Error(`unknown action ${act}`);
+}
+
+/** The plan of week `wid`, one row per project: active projects (by priority) and any other project with a goal or tasks that week. */
+function planRows(d, wid) {
+  const w = d.weekMap.get(wid);
+  const m2 = d.sel.get(wid) || new Map();
+  const goalOf = (pp) => (w ? w.goals.find((g) => g.projectPath === pp) : null) || null;
+  const ps = d.projects.filter((p) => !p.routine && (p.status === "active" || goalOf(p.path) || m2.has(p.path)));
+  const rows = ps.map((p) => {
+    const tasks = (m2.get(p.path) ? m2.get(p.path).here : []).filter((t) => t.status !== "-");
+    const open = tasks.filter(isOpen);
+    return { p, goal: goalOf(p.path), tasks, open, est: sum(open.map((t) => timeOf(t.fields).est || 0)), noEst: open.filter((t) => !timeOf(t.fields).est), top: isTopPrio(d.cfg, p) && p.status === "active" };
+  });
+  const planned = (r) => (r.goal || r.tasks.length ? 0 : 1);
+  return rows.sort((a, b) => planned(a) - planned(b) || projPrioRank(a.p) - projPrioRank(b.p) || a.p.name.localeCompare(b.p.name));
+}
+function planHash(rows) {
+  let h = 0;
+  const s = rows.filter((r) => r.goal || r.tasks.length).map((r) => `${r.p.path}|${r.goal ? r.goal.text : ""}|${r.tasks.map((t) => t.desc + (timeOf(t.fields).est || "")).join(";")}`).join("\n");
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return String(h);
+}
+function planMessages(d, wid, rows, cap) {
+  const fmtT = (t) => {
+    const tm = timeOf(t.fields), bits = [tm.est ? `≈${fmtDur(tm.est)}` : "no estimate", getDate(t.raw, "scheduled") && `on ${getDate(t.raw, "scheduled")}`, getDate(t.raw, "due") && `due ${getDate(t.raw, "due")}`, isDone(t) && "done"].filter(Boolean);
+    return `    - ${t.desc} (${bits.join(", ")})`;
+  };
+  const inPlan = rows.filter((r) => r.goal || r.tasks.length), out = rows.filter((r) => !r.goal && !r.tasks.length && r.p.status === "active");
+  const okrTxt = (p) => (p.okr && p.okr.length ? `\n  Objectives: ${p.okr.map((o) => `${o.text}${o.progress !== null ? ` (${o.progress}%)` : ""}`).join("; ")}` : "");
+  const est = sum(inPlan.map((r) => r.est));
+  const system = "You help a person plan their week in a personal planning system: weekly goals per project, each backed by tasks. You check the plan and answer with one JSON object and nothing else.";
+  const user = `Week ${wid} (${weekRange(wid)}). Aim: ${d.cfg.goals_min}–${d.cfg.goals_max} goals.
+Real capacity: ${cap ? `about ${fmtDur(cap.avg)} of tracked time per week (average of the last ${cap.weeks} weeks)` : "unknown (no time tracked yet)"}. Open tasks in this plan are estimated at ${fmtDur(est) || "0m"}${inPlan.some((r) => r.noEst.length) ? ` (${sum(inPlan.map((r) => r.noEst.length))} task(s) have no estimate)` : ""}.
+
+The plan, by project priority (P1 = highest):
+${inPlan.map((r) => `- ${r.p.name} (P${r.p.priority}${r.p.status !== "active" ? `, ${r.p.status}` : ""})${r.p.description ? ` — ${r.p.description}` : ""}${okrTxt(r.p)}
+  Goal: ${r.goal ? r.goal.text : "(none)"}
+  Tasks:${r.tasks.length ? "\n" + r.tasks.map(fmtT).join("\n") : " (none)"}`).join("\n") || "(nothing planned yet)"}
+
+Active projects not in the plan: ${out.map((r) => `${r.p.name} (P${r.p.priority})`).join(", ") || "none"}.
+
+Check:
+- Each goal says what will be true by Sunday: one concrete, checkable outcome within the person's control, achievable in one week. Not a vague area ("work on X") and not a single small task.
+- The tasks together reach the goal. Name what is missing, and suggest the missing tasks: short, starting with a verb, with an estimate in minutes.
+- Every project with tasks has a goal, and every goal has tasks.
+- Highest-priority projects come first; say so if a P1 or P2 project is missing while lower ones are in.
+- The estimated time fits the real capacity; if not, say what to drop or move.
+
+Answer:
+- "verdict": "good", "needs work" or "poor".
+- "summary": two or three sentences: the state of the plan and the most important fixes, capacity included.
+- "goals": only goals that need a fix. Each: "project" (its name), "problems" (short sentences), "rewrite" (a better goal in the same language; "" if the wording is fine).
+- "gaps": what is missing to reach a goal, or a project that needs a goal. Each: "project", "problem" (one sentence), "tasks" (tasks to add: "text" and "minutes"; [] if none).
+JSON like {"verdict":"needs work","summary":"…","goals":[{"project":"Blog","problems":["Vague"],"rewrite":"Publish the planning post"}],"gaps":[{"project":"Blog","problem":"Nothing covers the images","tasks":[{"text":"Make the 3 screenshots","minutes":45}]}]}`;
+  return [{ role: "system", content: system }, { role: "user", content: user }];
+}
+const PLAN_SCHEMA = (names) => ({ type: "object", properties: {
+  verdict: { type: "string", enum: ["good", "needs work", "poor"] },
+  summary: { type: "string" },
+  goals: { type: "array", items: { type: "object", properties: { project: { type: "string", enum: names }, problems: { type: "array", items: { type: "string" } }, rewrite: { type: "string" } }, required: ["project", "problems", "rewrite"], additionalProperties: false } },
+  gaps: { type: "array", items: { type: "object", properties: { project: { type: "string", enum: names }, problem: { type: "string" }, tasks: { type: "array", items: { type: "object", properties: { text: { type: "string" }, minutes: { type: ["number", "null"] } }, required: ["text", "minutes"], additionalProperties: false } } }, required: ["project", "problem", "tasks"], additionalProperties: false } },
+}, required: ["verdict", "summary", "goals", "gaps"], additionalProperties: false });
+function normalizePlanCheck(out, rows) {
+  const byName = new Map(rows.map((r) => [r.p.name.toLowerCase(), r]));
+  const find = (n) => byName.get(cleanText(n).toLowerCase()) || null;
+  const verdict = ["good", "needs work", "poor"].includes(String(out && out.verdict)) ? out.verdict : "needs work";
+  const goals = [], seen = new Set();
+  for (const g of Array.isArray(out && out.goals) ? out.goals : []) {
+    const r = find(g && g.project);
+    const problems = (Array.isArray(g && g.problems) ? g.problems : []).map(cleanText).filter(Boolean);
+    if (!r || !r.goal || seen.has(r.p.path) || !problems.length) continue;
+    seen.add(r.p.path);
+    let rewrite = cleanText(g.rewrite).replace(/^🎯\s*/u, "");
+    if (rewrite.toLowerCase() === r.goal.text.toLowerCase()) rewrite = "";
+    goals.push({ project: r.p.path, name: r.p.name, raw: r.goal.raw, text: r.goal.text, problems, rewrite });
+  }
+  const gaps = [];
+  for (const g of Array.isArray(out && out.gaps) ? out.gaps : []) {
+    const r = find(g && g.project), problem = cleanText(g && g.problem);
+    if (!r || (!problem && !(g.tasks || []).length)) continue;
+    const have = new Set(r.tasks.map((t) => t.desc.toLowerCase()));
+    const tasks = (Array.isArray(g.tasks) ? g.tasks : []).map((t) => ({ text: cleanText(t && t.text).replace(/^[-*]\s+(\[.\]\s*)?/, ""), minutes: Number.isFinite(t && t.minutes) && t.minutes > 0 ? Math.round(t.minutes) : null }))
+      .filter((t) => t.text && !have.has(t.text.toLowerCase())).slice(0, 6);
+    gaps.push({ project: r.p.path, name: r.p.name, problem, tasks });
+  }
+  return { verdict, summary: cleanText(out && out.summary), goals, gaps };
+}
+/** Planning view buttons for the model's plan check of week `wid`. Returns a message. */
+async function planCheckAction(env, act, wid, i, j) {
+  const { app } = env, cfg = getConfig(app);
+  const key = `plan:${wid}`;
+  const store = await loadAnalysis(app);
+  if (act === "check") {
+    const d = await loadAll(app), rows = planRows(d, wid);
+    if (!rows.some((r) => r.goal || r.tasks.length)) throw new Error(`nothing planned for ${wid} yet — set a goal or pick tasks first`);
+    const job = startJob(env, `🗓 Checking the plan for ${wid}`, 1);
+    job.step(1, `${rows.filter((r) => r.goal || r.tasks.length).length} project(s)`);
+    try {
+      const out = extractJson(await llmChat(env, cfg, planMessages(d, wid, rows, capacity(d, wid)), PLAN_SCHEMA(rows.map((r) => r.p.name))));
+      store[key] = Object.assign(normalizePlanCheck(out, rows), { hash: planHash(rows), created: env.moment().format("YYYY-MM-DD HH:mm") });
+    } catch (e) { if (e instanceof Stopped) return "Stopped — nothing changed."; throw e; }
+    finally { job.end(); }
+    await saveAnalysis(app, store);
+    const r = store[key];
+    return `🗓 Plan ${wid}: ${r.verdict}${r.goals.length ? ` · ${r.goals.length} goal(s) to fix` : ""}${r.gaps.length ? ` · ${r.gaps.length} gap(s)` : ""}`;
+  }
+  const r = store[key];
+  if (!r) throw new Error("no check yet — check the plan first");
+  i = Number(i); j = Number(j);
+  let msg = "";
+  if (act === "clear") delete store[key];
+  else if (act === "goal-apply" || act === "goal-skip") {
+    const g = r.goals[i];
+    if (!g) throw new Error("that suggestion is gone");
+    if (act === "goal-apply") {
+      if (!g.rewrite) throw new Error("no new wording to apply");
+      msg = await goalAction(env, "edit", wid, { raw: g.raw, text: g.rewrite });
+    }
+    r.goals.splice(i, 1);
+  } else if (act === "task-add" || act === "task-skip") {
+    const gap = r.gaps[i], t = gap && gap.tasks[j];
+    if (!t) throw new Error("that suggestion is gone");
+    if (act === "task-add") msg = await addProjectTask(env, gap.project, t.text, { est: t.minutes ? fmtDur(t.minutes) : "", week: wid });
+    gap.tasks.splice(j, 1);
+  } else if (act === "gap-skip") {
+    if (!r.gaps[i]) throw new Error("that suggestion is gone");
+    r.gaps.splice(i, 1);
+  } else throw new Error(`unknown action ${act}`);
+  if (store[key] && !r.goals.length && !r.gaps.some((g) => g.tasks.length || g.problem)) r.done = true;
+  await saveAnalysis(app, store);
+  return msg;
+}
+
+const PLANNING_PATH = `${TRACKER_ROOT}/Planning.md`;
+/** Planning view: the whole picture of one week's plan (next week by default), by project priority. */
+function renderPlanning(d, opts = {}) {
+  const nextId = shiftWeek(d.curId, 1);
+  const wid = opts.target === d.curId ? d.curId : nextId;
+  const w = d.weekMap.get(wid);
+  const rows = planRows(d, wid), inPlan = rows.filter((r) => r.goal || r.tasks.length), rest = rows.filter((r) => !r.goal && !r.tasks.length);
+  const goals = w ? w.goals.length : 0;
+  const est = sum(inPlan.map((r) => r.est)), noEst = sum(inPlan.map((r) => r.noEst.length));
+  const open = sum(inPlan.map((r) => r.open.length)), done = sum(inPlan.map((r) => r.tasks.filter(isDone).length));
+  const cap = capacity(d, wid);
+  const load = cap && cap.avg ? Math.round((100 * est) / cap.avg) : null;
+  let h = `<div class="pt pt-planning">`;
+  h += `<div class="pt-tabs">${[[d.curId, "This week"], [nextId, "Next week"]].map(([id, l]) => `<button class="pt-tab${id === wid ? " is-active" : ""}" data-plantab="${id}">${l} · ${shortWeek(id)} <span class="pt-muted">${weekRange(id)}</span></button>`).join("")}${w && !w.virtual ? `<span class="pt-tab-link">${link(w.path, "open the week note →")}</span>` : ""}</div>`;
+  h += buttons([["Plan week (step by step)", "Plan week"], ["Weekly review", "Weekly review"], ["New project", "New project"]]);
+  h += `<div class="pt-kpis">${kpi("Goals", `${goals}<span class="pt-of">/${d.cfg.goals_min}–${d.cfg.goals_max}</span>`)}${kpi("Tasks", `${open}${done ? `<span class="pt-of"> +${done} done</span>` : ""}`, "open, picked for the week")}${kpi("≈ Estimated", fmtDur(est) || "0m", noEst ? `<span class="pt-warn">${noEst} task(s) without estimate</span>` : open ? "every task estimated" : "")}${kpi("Capacity", cap ? fmtDur(cap.avg) : "–", cap ? `tracked / week, avg of ${cap.weeks} wk${cap.weeks > 1 ? "s" : ""}` : "log time to learn it")}${kpi("Load", load === null ? "–" : `${load}%`, load === null ? "" : load > 110 ? `<span class="pt-warn">more than you usually manage</span>` : load < 60 ? "room for more" : "fits your capacity")}</div>`;
+  // what needs a look before the week starts
+  const att = [];
+  for (const x of d.weeks.filter((x) => x.id < d.curId && x.status !== "reviewed" && x.goals.length).slice(-2)) att.push(`${link(x.path, x.id)} not reviewed`);
+  for (const r of rest.filter((r) => r.top)) att.push(`${link(r.p.path, r.p.name)} <span class="pt-muted">P${r.p.priority} · not in the plan</span>`);
+  for (const r of inPlan.filter((r) => !r.goal)) att.push(`${link(r.p.path, r.p.name)} <span class="pt-muted">· ${r.tasks.length} task(s), no goal</span>`);
+  for (const r of inPlan.filter((r) => r.goal && !r.tasks.length)) att.push(`${link(r.p.path, r.p.name)} <span class="pt-muted">· goal without tasks</span>`);
+  if (goals && goals < d.cfg.goals_min) att.push(`<span class="pt-muted">${goals} goal(s) — you aim for ${d.cfg.goals_min}–${d.cfg.goals_max}</span>`);
+  if (att.length) h += `<div class="pt-card"><div class="pt-h">Needs attention</div><ul class="pt-list">${att.map((a) => `<li>${a}</li>`).join("")}</ul></div>`;
+  h += planCheckCard(d, wid, rows, (d.aiStore || {})[`plan:${wid}`]);
+  const card = (r) => {
+    const p = r.p;
+    const badges = [`<span class="pt-badge">P${p.priority}</span>`];
+    if (p.status !== "active") badges.push(`<span class="pt-badge">${esc(p.status)}</span>`);
+    if (r.tasks.length && !r.goal) badges.push(`<span class="pt-badge pt-badge-miss">no goal</span>`);
+    if (r.goal && !r.tasks.length) badges.push(`<span class="pt-badge pt-badge-miss">no tasks</span>`);
+    if (r.noEst.length) badges.push(`<span class="pt-badge pt-badge-miss">${r.noEst.length} without estimate</span>`);
+    let c = `<div class="pt-card pt-wgroup pt-plan-card"><div class="pt-goal-head">${link(p.path, p.name, "pt-proj")}${badges.join("")}<span class="pt-goal-text pt-muted">${r.open.length ? `${r.open.length} open${r.est ? ` · ≈ ${fmtDur(r.est)}` : ""}` : ""}</span>`
+      + `<span class="pt-ai-btns"><button class="pt-mini" data-addtask="1" data-path="${esc(p.path)}" data-week="${wid}" title="New task for ${wid}: day, deadline, estimate">＋ Task</button></span></div>`;
+    c += r.goal
+      ? `<div class="pt-plan-goalrow">🎯 <span class="pt-goal-text">${esc(r.goal.text)}</span><span class="pt-ai-btns"><button class="pt-mini" data-goal="edit" data-week="${wid}" data-raw="${esc(r.goal.raw)}" data-text="${esc(r.goal.text)}" data-name="${esc(p.name)}" title="Edit the goal">✎</button><button class="pt-mini" data-goal="remove" data-week="${wid}" data-raw="${esc(r.goal.raw)}" data-text="${esc(r.goal.text)}" title="Remove the goal (its tasks stay planned)">✕</button></span></div>`
+      : `<div class="pt-plan-goalrow"><button class="pt-mini${r.top || r.tasks.length ? " mod-cta" : ""}" data-goal="set" data-week="${wid}" data-project="${esc(p.path)}" data-name="${esc(p.name)}">🎯 Set a goal for ${shortWeek(wid)}</button>${p.okr && p.okr.length ? ` <span class="pt-muted">objective: ${esc(p.okr[0].text)}</span>` : p.objective ? ` <span class="pt-muted">objective: ${esc(p.objective)}</span>` : ""}</div>`;
+    const items = r.tasks.map((t) => Object.assign(toTaskItem(d, t), { project: p, group: p.name, isDone: isDone(t) }));
+    c += items.filter((t) => !t.isDone).map((t) => taskRow(d, t, { showProject: false, keep: true, unplan: wid })).join("");
+    const dn = items.filter((t) => t.isDone);
+    if (dn.length) c += `<details class="pt-anytime"><summary class="pt-sub">Done <span class="pt-count">${dn.length}</span></summary>${dn.map((t) => taskRow(d, t, { showProject: false, done: true })).join("")}</details>`;
+    if (p.backlog.length) c += `<details class="pt-anytime pt-plan-backlog"><summary class="pt-sub">Backlog <span class="pt-count">${p.backlog.length}</span> <span class="pt-muted">· pick tasks for ${shortWeek(wid)}</span></summary>${p.backlog.map((t) => `<div class="pt-ai-row"><span>${esc(taskLabel(t))}</span><span class="pt-ai-btns"><button class="pt-mini" data-plan="pick" data-week="${wid}" data-project="${esc(p.path)}" data-raw="${esc(t.raw)}" title="Plan it for ${wid}">→ ${shortWeek(wid)}</button></span></div>`).join("")}</details>`;
+    return c + `</div>`;
+  };
+  h += `<div class="pt-h">In the plan · ${inPlan.length} project${inPlan.length === 1 ? "" : "s"}</div>`;
+  h += inPlan.length ? inPlan.map(card).join("") : `<div class="pt-empty">Nothing planned for ${wid} yet — set goals for the projects below, highest priority first.</div>`;
+  if (rest.length) h += `<div class="pt-h">Not in the plan · by priority</div>` + rest.map(card).join("");
+  return h + `</div>`;
+}
+function planCheckCard(d, wid, rows, r) {
+  const btn = (act, label, data = {}, cta = false, title = "", dis = false) => `<button class="pt-mini${cta ? " mod-cta" : ""}" data-plancheck="${act}" data-week="${wid}"${Object.entries(data).map(([k, v]) => ` data-${k}="${esc(v)}"`).join("")}${title ? ` title="${esc(title)}"` : ""}${dis ? " disabled" : ""}>${label}</button>`;
+  let h = `<div class="pt-card pt-okr"><div class="pt-card-head"><span class="pt-h">🗓 Plan check</span><span class="pt-muted">goals clear and reachable by Sunday, tasks cover them, priorities, capacity</span>${btn("check", r ? "↻ Check again" : "🗓 Check with the local model", {}, !r)}</div>`;
+  if (!r) return h + `</div>`;
+  const stale = r.hash !== planHash(rows);
+  const goalRaws = new Set(rows.filter((x) => x.goal).map((x) => x.goal.raw));
+  h += `<div class="pt-okr-check"><div class="pt-sub">Check <span class="pt-q pt-q-${r.verdict === "good" ? "good" : r.verdict === "poor" ? "weak" : "fair"}">${esc(r.verdict)}</span> <span class="pt-muted">${esc(r.created)}${stale ? " · the plan changed since" : ""}</span></div>`;
+  if (r.summary) h += `<div class="pt-ai-summary">${esc(r.summary)}</div>`;
+  h += r.goals.map((g, i) => {
+    const gone = !goalRaws.has(g.raw);
+    let diff = "";
+    if (g.rewrite) { const [o, nw] = wordDiff(g.text, g.rewrite); diff = `<div class="pt-diff-old">− ${o}</div><div class="pt-diff-new">+ ${nw}</div>`; }
+    return `<div class="pt-ai-row${gone ? " is-stale" : ""}"><div class="pt-diff"><div class="pt-diff-kind">Goal · ${esc(g.name)}</div><ul class="pt-list">${g.problems.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>${diff}${gone ? `<div class="pt-warn">changed since — skip or check again</div>` : ""}</div>`
+      + `<div class="pt-ai-btns">${g.rewrite ? btn("goal-apply", "✔ Apply", { i }, true, "Use the new wording", gone) : ""}${btn("goal-skip", g.rewrite ? "Skip" : "OK", { i })}</div></div>`;
+  }).join("");
+  if (r.gaps.length) h += `<div class="pt-sub">Gaps <span class="pt-count">${r.gaps.length}</span></div>` + r.gaps.map((g, i) => `<div class="pt-ai-row"><div><b>${esc(g.name)}</b>${g.problem ? ` — ${esc(g.problem)}` : ""}${g.tasks.map((t, j) => `<div class="pt-plan-sugg">＋ ${esc(t.text)}${t.minutes ? ` <span class="pt-muted">≈ ${fmtDur(t.minutes)}</span>` : ""} ${btn("task-add", `Add to ${shortWeek(wid)}`, { i, j }, true, "Add this task to the project, planned for the week")}${btn("task-skip", "✕", { i, j }, false, "Dismiss")}</div>`).join("")}</div><div class="pt-ai-btns">${btn("gap-skip", "OK", { i }, false, "Dismiss")}</div></div>`).join("");
+  if (!r.goals.length && !r.gaps.length) h += `<div class="pt-muted">${r.verdict === "good" && !r.done ? "Nothing to fix." : "All suggestions handled."} ${btn("clear", "OK")}</div>`;
+  return h + `</div></div>`;
 }
 
 /* ------------------------------------------------------------------ objectives & key results (OKR)
@@ -4422,8 +4838,15 @@ function renderProject(d, path) {
       <span class="pt-plan-goal">${x.goal ? `🎯 ${esc(x.goal.text)}` : `<span class="pt-muted">no goal</span>`}</span>
       <span class="pt-num">${total ? `${x.done}/${total} done${x.unpl ? ` <span class="pt-muted">· ${x.unpl} unplanned</span>` : ""}${x.moved ? ` <span class="pt-muted">· ${x.moved} moved on</span>` : ""}${x.cancelled ? ` <span class="pt-muted">· ${x.cancelled} cancelled</span>` : ""}` : x.cancelled ? `<span class="pt-muted">${x.cancelled} cancelled</span>` : `<span class="pt-muted">no tasks</span>`}</span></div>`;
   }
-  const addBtn = `<button class="pt-btn mod-cta" data-addtask="1" data-path="${esc(p.path)}" title="Add a task to this project's backlog (with today's ➕ created date and an optional 📅 deadline)">＋ Add task</button>`;
-  h += `</div>${buttons([["Pick tasks for this / next week", "Plan project", false], ["Add tasks this week (unplanned)", "Add tasks"]]).replace(`<div class="pt-actions">`, `<div class="pt-actions">${addBtn}`)}</div>`;
+  const addBtn = `<button class="pt-btn mod-cta" data-addtask="1" data-path="${esc(p.path)}" title="Add a task: backlog, this week or next week, with day, deadline and estimate">＋ Add task</button>`;
+  h += `</div>`;
+  for (const x of planned) {
+    const miss = withoutEstimate(d, x.wid, p.path);
+    if (!miss.length) continue;
+    h += `<div class="pt-est-check"><div class="pt-sub pt-warn">≈ ${miss.length} task(s) for ${x.label.toLowerCase()} without an estimate <span class="pt-muted">· set it with ⏱ so the week's load is known</span></div>`
+      + miss.map((t) => taskRow(d, Object.assign(toTaskItem(d, t), { project: p, group: p.name }), { showProject: false, keep: true })).join("") + `</div>`;
+  }
+  h += `${buttons([["Pick tasks for this / next week", "Plan project", false], ["Add tasks this week (unplanned)", "Add tasks"]]).replace(`<div class="pt-actions">`, `<div class="pt-actions">${addBtn}`)}</div>`;
   h += okrCard(d, p, d.aiLines || []);
   h += analysisCard(d, p, (d.aiStore || {})[p.path], d.aiLines);
   h += refineCard(d, p, (d.aiStore || {})[`refine:${p.path}`], d.aiLines);
@@ -4635,6 +5058,7 @@ async function render(app, mode, path, opts = {}) {
   const d = await loadAll(app);
   if (mode === "home") { d.cal = await gcalLoadState(app); d.calOn = !!d.cfg.calendar_client_id; return renderHome(d, opts); }
   if (mode === "week") return renderWeek(d, path, opts);
+  if (mode === "planning") { d.aiStore = await loadAnalysis(app); return renderPlanning(d, opts); }
   if (mode === "project") { d.aiStore = await loadAnalysis(app); d.aiLines = ((await readPath(app, path)) || "").split("\n"); return renderProject(d, path); }
   if (mode === "analytics") return renderAnalytics(d, opts);
   if (mode === "active") return renderActive(d);
@@ -4665,6 +5089,8 @@ async function run(env, cmd, ...args) {
 
 module.exports = ptrack;
 module.exports.core = {
+  renderPlanning, planRows, planMessages, normalizePlanCheck, planCheckAction, goalAction, planAction, goalLineWithText, projectChoices,
+  setEventDone, eventKey, weekTracked, capacity, doneWithoutTime, withoutEstimate, EVENTS_SEC, PLANNING_PATH,
   CONFIG_PATH, VIEW_PATH, COMMANDS_FOLDER, DEFAULTS, MISS_REASONS,
   getConfig, loadAll, render, run, makeEnv, descAction, projectAction, addProjectTask, okrAction, parseOkr, okrMessages, normalizeOkrCheck, OKR_SEC, replaceDesc, moveGoal, loadDescStore, descHash, normalizeDescCheck, projectFolderText,
   wordDiff, normalizeRefine, backlogTasks, startJob, jobText, Stopped, feedStream, answerText, llmStats, statsText, batchMessages, cancelTask, cancelLine, isCancelled, syncCalendar, syncSummary, gcalConnected, gcalLoadState, setClock, parseClockRange, slotOf, fmtClock, pullSlot, GCAL_STATE, GCAL_TOKEN, parseDur, fmtDur, timeOf, setTimes, addTime, cleanRecurrence, tSum, Cancelled, Handoff, inboxFree, normalizeRecord, parseReview, inboxJobs, REVIEW_PATH, REVIEW_SNAP, INBOX_TEMPLATE, normPriority, PROJECT_PRIOS, rollRoutines, routinePathTest, nextOccurrence, ruleOf, freqOf, classifyTasks, toggleDoneLine, AI_REQ, AI_RES, SHORTCUT_SEP, splitMeta, getDate, setDate, prioOf, setPrio, newTask, isMoved,

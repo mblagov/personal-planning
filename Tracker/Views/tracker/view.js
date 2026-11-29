@@ -1,4 +1,4 @@
-// Dataview view: await dv.view("Tracker/Views/tracker", {mode: "home" | "week" | "project" | "analytics" | "projects"})
+// Dataview view: await dv.view("Tracker/Views/tracker", {mode: "home" | "planning" | "week" | "project" | "analytics" | "projects"})
 const CORE_PATH = "Tracker/Scripts/ptrack.js";
 const WEEKS_PREFIX = "Tracker/Weeks/";
 const obsApp = dv.app || window.app;
@@ -201,7 +201,7 @@ function clockDialog(core, title, cur) {
   });
 }
 
-/** A small form. fields: [{k, label, sub, value, placeholder, type ("text" | "date" | "textarea" | "number"), quick: [[label, value]], required}].
+/** A small form. fields: [{k, label, sub, value, placeholder, type ("text" | "date" | "textarea" | "number" | "select"), options: [[value, label]] (select), quick: [[label, value]], required}].
  *  Resolves {k: value} (trimmed strings), or null when cancelled. extra: [[label, values]] buttons that save with those values set. */
 function formDialog(title, hint, fields, okLabel = "Save", extra = []) {
   return new Promise((resolve) => {
@@ -218,7 +218,8 @@ function formDialog(title, hint, fields, okLabel = "Save", extra = []) {
     el.addClass("pt-time-modal");
     el.innerHTML = (hint ? `<div class="pt-muted pt-hint">${hint}</div>` : "")
       + fields.map((f) => `<div class="pt-time-field"><label><b>${f.label}</b>${f.sub ? `<span class="pt-muted">${f.sub}</span>` : ""}</label><div class="pt-time-input">`
-        + (f.type === "textarea" ? `<textarea data-k="${f.k}" rows="3" placeholder="${escA(f.placeholder)}">${escA(f.value)}</textarea>` : `<input type="${f.type || "text"}" data-k="${f.k}" placeholder="${escA(f.placeholder)}" value="${escA(f.value)}"${f.type === "number" ? ` step="any"` : ""}>`)
+        + (f.type === "textarea" ? `<textarea data-k="${f.k}" rows="3" placeholder="${escA(f.placeholder)}">${escA(f.value)}</textarea>`
+          : f.type === "select" ? `<select class="dropdown" data-k="${f.k}">${(f.options || []).map(([v, l]) => `<option value="${escA(v)}"${String(v) === String(f.value ?? "") ? " selected" : ""}>${escA(l)}</option>`).join("")}</select>` : `<input type="${f.type || "text"}" data-k="${f.k}" placeholder="${escA(f.placeholder)}" value="${escA(f.value)}"${f.type === "number" ? ` step="any"` : ""}>`)
         + (f.quick || []).map(([l, v], i) => `<button class="pt-mini" data-quick="${f.k}" data-v="${escA(v)}">${l}</button>`).join("")
         + `</div></div>`).join("")
       + `<div class="pt-actions"><button class="mod-cta" data-ok="1">${okLabel}</button>${extra.map(([l], i) => `<button data-extra="${i}">${l}</button>`).join("")}<button data-x="1">Cancel</button></div>`;
@@ -349,17 +350,69 @@ try {
       await draw();
     }));
 
-    // Project page: ＋ Add task (➕ created date, optional 📅 deadline)
+    // ＋ Add task (project page, Planning, Home): backlog / this week / next week, ⏳ day, 📅 deadline, ≈ estimate, 🕒 time
     root.querySelectorAll("button[data-addtask]").forEach((b) => b.addEventListener("click", async () => {
       const m = window.moment, iso = (x) => x.format("YYYY-MM-DD");
-      const v = await formDialog("＋ Add task", "Goes to the project's backlog with today's ➕ created date. One task per line.", [
-        { k: "text", label: "Task", sub: "start with a verb", type: "textarea", placeholder: "Book the haul-out", required: true },
-        { k: "due", label: "📅 Deadline", sub: "optional — leave empty for none", type: "date", quick: [["None", ""], ["Sunday", iso(m().endOf("isoWeek"))], ["Next Sunday", iso(m().add(1, "week").endOf("isoWeek"))], ["End of month", iso(m().endOf("month"))]] },
-      ], "Add to backlog", [["Add to this week", { week: true }]]);
+      const cur = m().format("GGGG-[W]WW"), next = m().add(1, "week").format("GGGG-[W]WW");
+      const nextMon = m().add(1, "week").startOf("isoWeek");
+      const fields = [];
+      if (!b.dataset.path) fields.push({ k: "project", label: "Project", type: "select", options: core.projectChoices(obsApp).map((x) => [x.path, x.label]) });
+      fields.push(
+        { k: "text", label: "Task", sub: "start with a verb · one task per line", type: "textarea", placeholder: "Book the haul-out", required: true },
+        { k: "week", label: "Plan for", type: "select", value: b.dataset.week || "", options: [["", "Backlog — not planned yet"], [cur, `This week · ${cur}`], [next, `Next week · ${next}`]] },
+        { k: "scheduled", label: "⏳ Day to do it", sub: "optional", type: "date", quick: [["None", ""], ["Today", iso(m())], ["Tomorrow", iso(m().add(1, "day"))], ["Next Mon", iso(nextMon)]] },
+        { k: "due", label: "📅 Deadline", sub: "optional", type: "date", quick: [["None", ""], ["Sunday", iso(m().endOf("isoWeek"))], ["Next Sunday", iso(m().add(1, "week").endOf("isoWeek"))], ["End of month", iso(m().endOf("month"))]] },
+        { k: "est", label: "≈ Estimate", sub: "hands-on time", placeholder: "e.g. 45m, 1h30m", quick: [["15m", "15m"], ["30m", "30m"], ["1h", "1h"], ["2h", "2h"], ["4h", "4h"]] },
+        { k: "time", label: "🕒 Set time", sub: "optional — goes to Google Calendar; needs a day", placeholder: "14:30 or 14:30-15:30" });
+      const v = await formDialog("＋ Add task", "Gets today's ➕ created date. Planned for a week → the project's “Planned” section; otherwise its backlog.", fields, "Add");
       if (!v) return;
-      try { notify(await core.addProjectTask(env, b.dataset.path, v.text, { due: v.due, week: !!v.week })); }
+      try {
+        notify(await core.addProjectTask(env, b.dataset.path || v.project, v.text, { week: v.week || false, scheduled: v.scheduled, due: v.due, est: v.est, time: v.time }));
+        if (v.time && (await core.gcalConnected(obsApp))) await calSync({ force: true });
+      } catch (e) { console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
+      await draw();
+    }));
+
+    // Planning: this week / next week
+    root.querySelectorAll("button[data-plantab]").forEach((b) => b.addEventListener("click", async () => { opts.target = b.dataset.plantab; await draw(); }));
+    // Planning: set / edit / remove a week's goal
+    root.querySelectorAll("button[data-goal]").forEach((b) => b.addEventListener("click", async () => {
+      const ds = b.dataset, act = ds.goal;
+      let a = { raw: ds.raw, project: ds.project };
+      if (act === "set" || act === "edit") {
+        const v = await formDialog(`🎯 ${ds.name} · ${ds.week}`, "What will be true by Sunday? One concrete outcome you can check — not an area of work.", [
+          { k: "text", label: "Goal", value: ds.text || "", placeholder: "First draft of the post published", required: true }]);
+        if (!v) return;
+        a.text = v.text;
+      } else if (!(await confirmDialog("Remove the goal?", `“${(ds.text || "").replace(/</g, "&lt;")}” — the tasks picked for the week stay planned.`, "Remove"))) return;
+      try { notify(await core.goalAction(env, act, ds.week, a)); }
       catch (e) { console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
       await draw();
+    }));
+    // Planning: pick a backlog task for the week
+    root.querySelectorAll("button[data-plan]").forEach((b) => b.addEventListener("click", async () => {
+      b.disabled = true;
+      try { notify(await core.planAction(env, b.dataset.plan, b.dataset.week, { project: b.dataset.project, raw: b.dataset.raw })); }
+      catch (e) { console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
+      await draw();
+    }));
+    // Planning: the model's plan check
+    root.querySelectorAll("button[data-plancheck]").forEach((b) => b.addEventListener("click", async () => {
+      root.querySelectorAll("button[data-plancheck]").forEach((x) => { x.disabled = true; });
+      if (b.dataset.plancheck === "check") b.textContent = "Checking…";
+      try { const msg = await core.planCheckAction(env, b.dataset.plancheck, b.dataset.week, b.dataset.i, b.dataset.j); if (msg) notify(msg); }
+      catch (e) { console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
+      await draw();
+    }));
+    // Calendar events are to-dos too: ticking one writes a done line to the week note
+    root.querySelectorAll("input[data-event]").forEach((box) => box.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      box.disabled = true;
+      try {
+        await core.setEventDone(obsApp, JSON.parse(box.dataset.event), box.checked, window.moment().format("YYYY-MM-DD"));
+        box.closest(".pt-event").classList.toggle("is-done", box.checked);
+      } catch (e) { box.checked = !box.checked; console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
+      box.disabled = false;
     }));
 
     // Project page: objectives & key results
@@ -439,6 +492,12 @@ try {
         const ok = await changeLine(row, async (line) => core.setClock(line, v));
         if (!ok) return;
         if (await core.gcalConnected(obsApp)) await calSync({ force: true });
+        await draw();
+      });
+      const unplan = row.querySelector('[data-act="unplan"]');
+      if (unplan) unplan.addEventListener("click", async () => {
+        try { notify(await core.planAction(env, "unplan", unplan.dataset.week, { path: row.dataset.path, line: row.dataset.line, text: row.dataset.text })); }
+        catch (e) { console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
         await draw();
       });
       const cancel = row.querySelector('[data-act="cancel"]');
