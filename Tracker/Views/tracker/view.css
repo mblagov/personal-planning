@@ -233,6 +233,9 @@
 .pt-okr-prog { display: flex; align-items: center; gap: 6px; width: 170px; flex-shrink: 0; }
 .pt-okr-prog .pt-bar { flex: 1; }
 .pt-okr-kr { padding-left: 22px; font-size: var(--font-ui-small); }
+.pt-okr-step { display: flex; align-items: center; gap: 6px; padding: 1px 0 1px 44px; font-size: var(--font-ui-small); }
+.pt-okr-step .pt-mini { min-width: 26px; }
+.pt-okr-step.is-done > span { color: var(--text-muted); text-decoration: line-through; }
 .pt-okr-check { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--background-modifier-border); }
 .pt-okr-mini { display: flex; align-items: center; gap: 6px; font-size: var(--font-ui-small); }
 .pt-okr-mini > span:first-child { flex: 1; min-width: 0; }

@@ -283,19 +283,24 @@ function formDialog(title, hint, fields, okLabel = "Save", extra = []) {
     const el = modal.contentEl;
     el.addClass("pt-time-modal");
     el.innerHTML = (hint ? `<div class="pt-muted pt-hint">${hint}</div>` : "")
-      + fields.map((f) => `<div class="pt-time-field"><label><b>${f.label}</b>${f.sub ? `<span class="pt-muted">${f.sub}</span>` : ""}</label><div class="pt-time-input">`
+      + fields.map((f) => `<div class="pt-time-field"${f.when ? ` data-when="${f.k}"` : ""}><label><b>${f.label}</b>${f.sub ? `<span class="pt-muted">${f.sub}</span>` : ""}</label><div class="pt-time-input">`
         + (f.type === "textarea" ? `<textarea data-k="${f.k}" rows="3" placeholder="${escA(f.placeholder)}">${escA(f.value)}</textarea>`
           : f.type === "select" ? `<select class="dropdown" data-k="${f.k}">${(f.options || []).map(([v, l]) => `<option value="${escA(v)}"${String(v) === String(f.value ?? "") ? " selected" : ""}>${escA(l)}</option>`).join("")}</select>` : `<input type="${f.type || "text"}" data-k="${f.k}" placeholder="${escA(f.placeholder)}" value="${escA(f.value)}"${f.type === "number" ? ` step="any"` : ""}>`)
         + (f.quick || []).map(([l, v], i) => `<button class="pt-mini" data-quick="${f.k}" data-v="${escA(v)}">${l}</button>`).join("")
         + `</div></div>`).join("")
       + `<div class="pt-actions"><button class="mod-cta" data-ok="1">${okLabel}</button>${extra.map(([l], i) => `<button data-extra="${i}">${l}</button>`).join("")}<button data-x="1">Cancel</button></div>`;
     const inp = (k) => el.querySelector(`[data-k="${k}"]`);
+    // fields shown only for some values of another field (when: {k, in: [...]})
+    const shown = (f) => !f.when || f.when.in.includes(inp(f.when.k).value);
+    const syncWhen = () => fields.forEach((f) => { if (f.when) el.querySelector(`[data-when="${f.k}"]`).style.display = shown(f) ? "" : "none"; });
+    fields.forEach((f) => { if (f.when) inp(f.when.k).addEventListener("change", syncWhen); });
+    syncWhen();
     el.querySelectorAll("button[data-quick]").forEach((b) => b.addEventListener("click", () => { inp(b.dataset.quick).value = b.dataset.v; }));
     const ok = (over = {}) => {
       const out = {};
       for (const f of fields) {
         const v = (inp(f.k).value || "").trim();
-        if (f.required && !v) { inp(f.k).addClass("pt-bad"); inp(f.k).focus(); return; }
+        if (f.required && !v && shown(f)) { inp(f.k).addClass("pt-bad"); inp(f.k).focus(); return; }
         out[f.k] = v;
       }
       result = Object.assign(out, over); modal.close();
@@ -539,11 +544,15 @@ try {
         if (!v) return;
         Object.assign(a, v);
       } else if (act === "add-kr" || act === "edit-kr") {
-        const v = await formDialog(act === "add-kr" ? "＋ Key result" : "Key result", "A number that shows the objective is reached — an outcome, not a task. Progress = (now − start) ÷ (target − start), so a target below the start works too.", [
+        const num = { k: "type", in: ["number"] };
+        const v = await formDialog(act === "add-kr" ? "＋ Key result" : "Key result", "Shows the objective is reached — an outcome, not a task. A number: progress = (now − start) ÷ (target − start), so a target below the start works too. Yes/no: reached or not. Steps: done steps ÷ all steps.", [
           { k: "text", label: "Key result", value: ds.text || "", placeholder: "Solo outings", required: true },
-          { k: "start", label: "Start", sub: "where you began (empty = 0)", type: "number", value: ds.start || "" },
-          { k: "now", label: "Now", sub: "current value", type: "number", value: ds.now || "" },
-          { k: "target", label: "Target", type: "number", value: ds.target || "" },
+          { k: "type", label: "Kind", type: "select", value: ds.type || "number", options: [["number", "Number — start → now → target"], ["yesno", "Yes / no — a milestone"], ["steps", "Steps — a list of described steps"]] },
+          { k: "start", label: "Start", sub: "where you began (empty = 0)", type: "number", value: ds.start || "", when: num },
+          { k: "now", label: "Now", sub: "current value", type: "number", value: ds.now || "", when: num },
+          { k: "target", label: "Target", type: "number", value: ds.target || "", when: num },
+          { k: "done", label: "Reached?", type: "select", value: ds.done || "", options: [["", "Not yet"], ["yes", "Yes — done"]], when: { k: "type", in: ["yesno"] } },
+          { k: "steps", label: "Steps", sub: "one per line · put ☑ or [x] in front of the done ones", type: "textarea", value: ds.steps || "", placeholder: "Theory exam passed\nPractical exam passed\nFirst solo trip logged", when: { k: "type", in: ["steps"] }, required: true },
         ]);
         if (!v) return;
         Object.assign(a, v);

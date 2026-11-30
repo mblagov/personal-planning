@@ -47,6 +47,39 @@ suite("okr", async ({ core, check, fresh }) => {
   const act = await core.render(app, "active", null, {});
   check("Active projects shows OKR progress", /pt-okr-mini[^]*Become a known voice/.test(act), "");
 
+  { // yes/no and steps key results (a separate copy of the vault)
+    const f2 = fresh(), app2 = makeApp(f2), env2 = makeEnv(app2);
+    await core.okrAction(env2, "add-o", B, { text: "Sail confidently single-handed" });
+    let o2 = core.parseOkr(f2[B].split("\n"));
+    await core.okrAction(env2, "add-kr", B, { raw: o2[0].raw, text: "Skipper license obtained", type: "yesno" });
+    await core.okrAction(env2, "add-kr", B, { raw: o2[0].raw, text: "Boat ready for solo trips", type: "steps", steps: "☑ Autopilot installed\nJacklines rigged\n[x] Reefing lines led aft\nSafety drill done" });
+    o2 = core.parseOkr(f2[B].split("\n"));
+    const [yn, st] = o2[0].krs;
+    check("yes/no saved with its type", /^\t- Skipper license obtained \[type:: yesno\]$/m.test(f2[B]) && yn.type === "yesno" && yn.progress === 0, f2[B]);
+    check("steps saved as ☑/☐ bullets under the KR (not tasks)", /^\t- Boat ready for solo trips \[type:: steps\]\n\t\t- ☑ Autopilot installed\n\t\t- ☐ Jacklines rigged\n\t\t- ☑ Reefing lines led aft\n\t\t- ☐ Safety drill done$/m.test(f2[B]), f2[B]);
+    check("steps progress 2/4 = 50%, objective = average 25%", st.type === "steps" && st.progress === 50 && st.stepsDone === 2 && o2[0].progress === 25, JSON.stringify(o2[0]));
+    await core.okrAction(env2, "kr-toggle", B, { raw: yn.raw });
+    await core.okrAction(env2, "step-toggle", B, { raw: st.raw }, 1);
+    o2 = core.parseOkr(f2[B].split("\n"));
+    check("toggles: yes/no done, step 2 done → 100% and 75%", o2[0].krs[0].done && o2[0].krs[0].progress === 100 && o2[0].krs[1].progress === 75 && /- ☑ Jacklines rigged/.test(f2[B]), JSON.stringify(o2[0].krs.map((k) => k.progress)));
+    let pg = await core.render(app2, "project", B, {});
+    check("card: ☑ Done button, 3/4 steps, a toggle per step", /data-okr="kr-toggle"[^>]*>☑ Done/.test(pg) && /3\/4 steps/.test(pg) && (pg.match(/data-okr="step-toggle"/g) || []).length === 4, "");
+    check("edit data carries kind and steps", /data-type="steps"/.test(pg) && /data-steps="☑ Autopilot installed\n☑ Jacklines rigged/.test(pg), "");
+    // edit: steps replaced (done marks kept from the text), a note under the KR kept; then switch kinds
+    f2[B] = f2[B].replace("\t\t- ☐ Safety drill done", "\t\t- ☐ Safety drill done\n\t\t- note: ask the club");
+    o2 = core.parseOkr(f2[B].split("\n"));
+    await core.okrAction(env2, "edit-kr", B, { raw: o2[0].krs[1].raw, text: "Boat ready for solo trips", type: "steps", steps: "☑ Autopilot installed\nSafety drill done\nLiferaft serviced" });
+    check("steps edited, other notes kept", /- ☑ Autopilot installed\n\t\t- ☐ Safety drill done\n\t\t- ☐ Liferaft serviced\n\t\t- note: ask the club/.test(f2[B]) && !/Jacklines/.test(f2[B]), f2[B]);
+    o2 = core.parseOkr(f2[B].split("\n"));
+    await core.okrAction(env2, "edit-kr", B, { raw: o2[0].krs[1].raw, text: "Solo trips", type: "number", start: "0", now: "1", target: "4" });
+    check("switched to a number: steps removed, numbers set", /^\t- Solo trips \[start:: 0\] \[now:: 1\] \[target:: 4\]$/m.test(f2[B]) && !/☐|Autopilot/.test(f2[B].split("## Objectives")[1].split("## Planned")[0].replace(/Skipper.*\n/, "")), f2[B]);
+    let e2 = ""; try { await core.okrAction(env2, "add-kr", B, { raw: o2[0].raw, text: "x", type: "steps", steps: "" }); } catch (e) { e2 = e.message; }
+    check("steps kind needs steps", /steps, one per line/.test(e2), e2);
+    const msgs = core.okrMessages({ name: "Sailing" }, core.parseOkr(f2[B].split("\n")), "2026-11-30");
+    check("model sees the kinds", /yes\/no milestone, done/.test(msgs[1].content) && /yes\/no milestone or a list of concrete steps/.test(msgs[1].content), msgs[1].content);
+    check("parseSteps reads done marks", JSON.stringify(core.parseSteps("- [x] A\n- [ ] B\n✅ C\nD")) === JSON.stringify([{ text: "A", done: true }, { text: "B", done: false }, { text: "C", done: true }, { text: "D", done: false }]), JSON.stringify(core.parseSteps("- [x] A\n- [ ] B\n✅ C\nD")));
+  }
+
   // ---- the model's check
   let body = null;
   env.request = async (o) => { body = JSON.parse(o.body); return { status: 200, text: JSON.stringify({ message: { content: JSON.stringify({

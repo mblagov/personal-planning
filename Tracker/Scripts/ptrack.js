@@ -2119,7 +2119,7 @@ function projectGoals(d, p, lines) {
   if (p.objective && !okr.some((o) => o.text === p.objective)) gs.push({ id: "G1", text: p.objective, label: "Objective" });
   for (const o of okr) {
     gs.push({ id: `G${gs.length + 1}`, text: o.text, label: `Objective${o.by ? ` by ${o.by}` : ""}` });
-    for (const k of o.krs) gs.push({ id: `G${gs.length + 1}`, text: `${k.text}${k.target !== null ? ` (now ${k.now ?? k.start ?? 0}, target ${k.target})` : ""}`, label: "Key result" });
+    for (const k of o.krs) gs.push({ id: `G${gs.length + 1}`, text: `${k.text}${k.type === "yesno" ? ` (yes/no, ${k.done ? "done" : "not done"})` : k.type === "steps" ? ` (steps: ${k.steps.map((x) => `${x.done ? "done" : "open"}: ${x.text}`).join("; ")})` : k.target !== null ? ` (now ${k.now ?? k.start ?? 0}, target ${k.target})` : ""}`, label: "Key result" });
   }
   for (const [wid, label] of [[d.curId, "This week"], [shiftWeek(d.curId, 1), "Next week"]]) {
     const w = d.weekMap.get(wid), g = w ? w.goals.find((x) => x.projectPath === p.path) : null;
@@ -4579,6 +4579,11 @@ function planCheckCard(d, wid, rows, r) {
  *   - 🎯 Sail confidently single-handed [by:: 2027-06-30]
  *   	- Solo outings [start:: 0] [now:: 3] [target:: 10]
  * A key result's progress = (now − start) ÷ (target − start), so "lower is better" works too (start 90, target 80).
+ * Two more kinds of key result:
+ *   	- Skipper license obtained [type:: yesno] [done:: yes]      ← yes/no: 0% or 100%
+ *   	- Boat refit [type:: steps]                                 ← steps: done steps ÷ all steps
+ *   		- ☑ Hull sanded and painted
+ *   		- ☐ New rigging
  * An objective's progress is the average of its key results. The local model can check them against the OKR rules. */
 const OKR_SEC = "Objectives";
 function okrNum(v) {
@@ -4587,11 +4592,28 @@ function okrNum(v) {
   const n = Number(s.replace(/[^\d.+-]/g, ""));
   return Number.isFinite(n) ? n : null;
 }
+const KR_TYPES = ["number", "yesno", "steps"];
+const STEP_LINE_RE = /^\s*[-*+]\s+(☑|☐)/u;
+const isYes = (v) => /^(yes|y|true|done|1|✓|✔|x)$/i.test(String(v ?? "").trim());
+/** "Steps, one per line" → [{text, done}]; ☑ / ✅ / [x] in front = done. */
+function parseSteps(text) {
+  return String(text || "").split(/\r?\n/).map((l) => l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").trim()).filter(Boolean).map((l) => {
+    const m = l.match(/^(?:(☑|✅|✔|☒|\[[xX]\])|(☐|\[ \]))\s*/u);
+    return { text: cleanText(m ? l.slice(m[0].length) : l), done: !!(m && m[1]) };
+  }).filter((x) => x.text);
+}
+const stepLine = (ws, st) => `${ws}- ${st.done ? "☑" : "☐"} ${st.text}`;
 function krOf(k) {
+  const steps = (k.children || []).filter((c) => !c.task && STEP_LINE_RE.test(c.raw)).map((c) => ({ line: c.line, raw: c.raw, text: c.desc.replace(/^(☑|☐)\s*/u, ""), done: c.desc.startsWith("☑") }));
+  const t = String(k.fields.type || "").toLowerCase().replace(/[^a-z]/g, "");
+  const type = KR_TYPES.includes(t) ? t : steps.length ? "steps" : "number";
+  const base = { line: k.line, raw: k.raw, text: k.desc, type, start: null, now: null, target: null, done: false, steps: [] };
+  if (type === "yesno") { const done = isYes(k.fields.done); return Object.assign(base, { done, progress: done ? 100 : 0 }); }
+  if (type === "steps") { const n = steps.filter((x) => x.done).length; return Object.assign(base, { steps, stepsDone: n, progress: steps.length ? Math.round((100 * n) / steps.length) : null }); }
   const start = okrNum(k.fields.start), now = okrNum(k.fields.now), target = okrNum(k.fields.target);
   const s0 = start ?? 0;
   const progress = target !== null && target !== s0 ? clamp(Math.round((100 * ((now ?? s0) - s0)) / (target - s0)), 0, 100) : null;
-  return { line: k.line, raw: k.raw, text: k.desc, start, now, target, progress };
+  return Object.assign(base, { start, now, target, progress });
 }
 /** Objectives of a project note: [{raw, text, by, krs:[{raw, text, start, now, target, progress}], progress}]. */
 function parseOkr(lines) {
@@ -4616,13 +4638,23 @@ function okrFields(a, objective) {
     if (by && !/^\d{4}-\d{2}-\d{2}$/.test(by)) throw new Error("the date must look like 2027-06-30");
     return { by };
   }
-  const f = {};
+  const type = KR_TYPES.includes(String(a.type || "")) ? String(a.type) : "number";
+  if (type === "yesno") return { type: "yesno", done: isYes(a.done) ? "yes" : "", start: "", now: "", target: "" };
+  if (type === "steps") return { type: "steps", done: "", start: "", now: "", target: "" };
+  const f = { type: "", done: "" };
   for (const k of ["start", "now", "target"]) {
     const v = cleanText(a[k]);
     if (v && okrNum(v) === null) throw new Error(`${k} must be a number`);
     f[k] = v;
   }
   return f;
+}
+/** Steps typed in the form, or null when the key result isn't of the steps kind. */
+function krSteps(a) {
+  if (String(a.type || "") !== "steps") return null;
+  const st = parseSteps(a.steps);
+  if (!st.length) throw new Error("add the steps, one per line");
+  return st;
 }
 /** Add lines to ## Objectives; a missing section is created above the task sections. */
 function insertOkrLines(ls, newLines) {
@@ -4639,7 +4671,7 @@ function okrFind(ls, raw) {
   return parseItems(ls, s.start, s.end).find((i) => i.raw === raw) || null;
 }
 function okrHash(okr) {
-  const str = okr.map((o) => [o.raw, ...o.krs.map((k) => k.raw)].join("\n")).join("\u0001");
+  const str = okr.map((o) => [o.raw, ...o.krs.map((k) => [k.raw, ...k.steps.map((x) => x.raw)].join("\n"))].join("\n")).join("\u0001");
   let h = 5381;
   for (let i = 0; i < str.length; i++) h = ((h * 33) ^ str.charCodeAt(i)) >>> 0;
   return h.toString(36);
@@ -4650,7 +4682,9 @@ function okrIds(okr) {
   return ids;
 }
 function okrMessages(p, okr, today) {
-  const num = (k) => (k.target === null ? "no numbers set" : `start ${k.start ?? 0}, now ${k.now ?? "not set"}, target ${k.target}`);
+  const num = (k) => (k.type === "yesno" ? `yes/no milestone, ${k.done ? "done" : "not done yet"}`
+    : k.type === "steps" ? `steps (${k.stepsDone}/${k.steps.length} done): ${k.steps.map((x) => `${x.done ? "☑" : "☐"} ${x.text}`).join("; ")}`
+    : k.target === null ? "no numbers set" : `start ${k.start ?? 0}, now ${k.now ?? "not set"}, target ${k.target}`);
   const system = "You coach people on OKRs (objectives and key results) in a personal planning system and check that they are set up well. You answer with one JSON object and nothing else.";
   const user = `Project: ${p.name}${p.description ? ` — ${p.description}` : ""}
 Today: ${today}
@@ -4660,7 +4694,7 @@ ${okr.map((o, i) => `O${i + 1}: ${o.text} (${o.by ? `by ${o.by}` : "no date"})\n
 The rules:
 - An objective says where you want to be: qualitative and motivating, one short sentence, within your own control, with a time frame (a date or a period). It is not a task and not a number.
 - Each objective has 2 to 5 key results.
-- A key result is measurable: a number with a start, a current value and a target. It is an outcome, not an activity or a task to tick off ("Reach 500 readers a month" rather than "Write blog posts"). Specific, ambitious but realistic by the objective's date. Together the key results show the objective is reached; no two measure the same thing.
+- A key result is measurable: a number with a start, a current value and a target — or, when the outcome can't be counted, a yes/no milestone or a list of concrete steps whose completion can be checked (each step a verifiable outcome, not a vague activity). It is an outcome, not an activity or a task to tick off ("Reach 500 readers a month" rather than "Write blog posts"). Specific, ambitious but realistic by the objective's date. Together the key results show the objective is reached; no two measure the same thing.
 
 Answer:
 - "verdict": "good", "needs work" or "poor", for all of it.
@@ -4724,17 +4758,46 @@ async function okrAction(env, act, path, a = {}, i) {
   if (act === "edit-o" || act === "edit-kr") {
     const text = cleanText(a.text), objective = act === "edit-o", f = okrFields(a, objective);
     if (!text) throw new Error("the text can't be empty");
-    await editLines(app, path, (ls) => { const it = okrFind(ls, a.raw); if (it) { ls[it.line] = okrLine(it.ws, text, f, objective, it.raw); ok = true; } });
+    const steps = objective || a.type === undefined ? null : krSteps(a);
+    await editLines(app, path, (ls) => {
+      const it = okrFind(ls, a.raw);
+      if (!it) return;
+      if (objective || a.type === undefined) { ls[it.line] = okrLine(it.ws, text, f, objective, it.raw); ok = true; return; }
+      // the key result, its steps (replaced) and any other notes under it (kept)
+      const end = blockEnd(ls, it), rest = ls.slice(it.line + 1, end).filter((l) => !STEP_LINE_RE.test(l));
+      ls.splice(it.line, end - it.line, okrLine(it.ws, text, f, false, it.raw), ...(steps || []).map((x) => stepLine(it.ws + "\t", x)), ...rest);
+      ok = true;
+    });
     if (!ok) throw gone();
     return objective ? "Objective saved" : "Key result saved";
   }
   if (act === "add-kr") {
     const text = cleanText(a.text);
     if (!text) throw new Error("type the key result first");
-    const f = okrFields(a, false);
-    await editLines(app, path, (ls) => { const o = okrFind(ls, a.raw); if (o && !o.parent) { ls.splice(blockEnd(ls, o), 0, okrLine(o.ws + "\t", text, f, false)); ok = true; } });
+    const f = okrFields(a, false), steps = krSteps(a) || [];
+    await editLines(app, path, (ls) => { const o = okrFind(ls, a.raw); if (o && !o.parent) { ls.splice(blockEnd(ls, o), 0, okrLine(o.ws + "\t", text, f, false), ...steps.map((x) => stepLine(o.ws + "\t\t", x))); ok = true; } });
     if (!ok) throw gone();
     return `Key result added: ${text}`;
+  }
+  if (act === "kr-toggle") { // yes/no key result: done ↔ not done
+    let done = false;
+    await editLines(app, path, (ls) => { const it = okrFind(ls, a.raw); if (it) { done = !isYes(it.fields.done); ls[it.line] = okrLine(it.ws, it.desc, { type: "yesno", done: done ? "yes" : "" }, false, it.raw); ok = true; } });
+    if (!ok) throw gone();
+    return done ? "Key result reached ☑" : "Key result marked not done";
+  }
+  if (act === "step-toggle") { // one step of a steps key result
+    let msg2 = "";
+    await editLines(app, path, (ls) => {
+      const it = okrFind(ls, a.raw);
+      if (!it) return;
+      const st = krOf(it).steps[Number(i)];
+      if (!st || ls[st.line] !== st.raw) return;
+      const done = !st.done;
+      ls[st.line] = st.raw.replace(/(☑|☐)/u, done ? "☑" : "☐");
+      msg2 = `${done ? "☑" : "☐"} ${st.text}`; ok = true;
+    });
+    if (!ok) throw gone();
+    return msg2;
   }
   if (act === "del-o" || act === "del-kr") {
     await editLines(app, path, (ls) => { const it = okrFind(ls, a.raw); if (it) { ls.splice(it.line, blockEnd(ls, it) - it.line); ok = true; } });
@@ -4787,15 +4850,22 @@ function okrCard(d, p, lines) {
   const btn = (act, label, data = {}, cta = false, title = "", dis = false) => `<button class="pt-mini${cta ? " mod-cta" : ""}" data-okr="${act}" data-path="${esc(p.path)}"${attrs(data)}${title ? ` title="${esc(title)}"` : ""}${dis ? " disabled" : ""}>${label}</button>`;
   const fmtN = (v) => (v === null ? "–" : String(v));
   let h = `<div class="pt-card pt-okr"><div class="pt-card-head"><span class="pt-h">🧭 Objectives & key results</span><span class="pt-muted">kept under “## ${OKR_SEC}” below</span>${btn("add-o", "＋ Objective", { text: okr.length ? "" : p.objective }, !okr.length, "Add an objective")}${okr.length ? btn("check", r ? "↻ Check again" : "🧭 Check with the local model", {}, !r, "The local model checks the objectives and key results against the OKR rules") : ""}</div>`;
-  if (!okr.length) return h + `<div class="pt-muted pt-hint">An objective is where you want to be — qualitative, with a date. Each has 2–5 key results: numbers that show you got there (start → now → target).${p.objective ? ` The objective in this project's properties is offered as a start.` : ""}</div></div>`;
+  if (!okr.length) return h + `<div class="pt-muted pt-hint">An objective is where you want to be — qualitative, with a date. Each has 2–5 key results that show you got there: a number (start → now → target), a yes/no milestone, or a list of steps.${p.objective ? ` The objective in this project's properties is offered as a start.` : ""}</div></div>`;
   okr.forEach((o) => {
     h += `<div class="pt-okr-o"><div class="pt-okr-row"><span class="pt-okr-text"><b>🎯 ${esc(o.text)}</b>${o.by ? ` <span class="pt-muted">· by ${esc(getMoment()(o.by, "YYYY-MM-DD").format("D MMM YYYY"))}</span>` : ""}</span>`
       + `<span class="pt-okr-prog">${o.progress === null ? `<span class="pt-muted">no numbers yet</span>` : `${bar(o.progress)}<span class="pt-num">${o.progress}%</span>`}</span>`
       + `<span class="pt-ai-btns">${btn("add-kr", "＋ KR", { raw: o.raw }, false, "Add a key result")}${btn("edit-o", "✎", { raw: o.raw, text: o.text, by: o.by || "" }, false, "Edit")}${btn("del-o", "✕", { raw: o.raw, text: o.text }, false, "Remove this objective and its key results")}</span></div>`;
-    if (!o.krs.length) h += `<div class="pt-muted pt-hint pt-okr-kr">No key results yet — add 2 to 5 numbers that show this objective is reached.</div>`;
-    h += o.krs.map((k) => `<div class="pt-okr-row pt-okr-kr"><span class="pt-okr-text">${esc(k.text)}</span>`
-      + `<span class="pt-okr-prog">${k.target === null ? `<span class="pt-warn">no target</span>` : `${bar(k.progress)}<span class="pt-num" title="start ${fmtN(k.start ?? 0)}">${fmtN(k.now ?? k.start ?? 0)} / ${fmtN(k.target)}</span>`}</span>`
-      + `<span class="pt-ai-btns">${btn("edit-kr", "✎", { raw: k.raw, text: k.text, start: k.start ?? "", now: k.now ?? "", target: k.target ?? "" }, false, "Update the current value, or edit")}${btn("del-kr", "✕", { raw: k.raw, text: k.text }, false, "Remove this key result")}</span></div>`).join("");
+    if (!o.krs.length) h += `<div class="pt-muted pt-hint pt-okr-kr">No key results yet — add 2 to 5 that show this objective is reached.</div>`;
+    h += o.krs.map((k) => {
+      const prog = k.type === "yesno" ? `${btn("kr-toggle", k.done ? "☑ Done" : "☐ Not yet", { raw: k.raw }, false, k.done ? "Mark as not done" : "Mark as reached")}`
+        : k.type === "steps" ? (k.steps.length ? `${bar(k.progress)}<span class="pt-num">${k.stepsDone}/${k.steps.length} steps</span>` : `<span class="pt-warn">no steps</span>`)
+        : k.target === null ? `<span class="pt-warn">no target</span>` : `${bar(k.progress)}<span class="pt-num" title="start ${fmtN(k.start ?? 0)}">${fmtN(k.now ?? k.start ?? 0)} / ${fmtN(k.target)}</span>`;
+      const data = { raw: k.raw, text: k.text, type: k.type, start: k.start ?? "", now: k.now ?? "", target: k.target ?? "", done: k.done ? "yes" : "", steps: k.steps.map((x) => `${x.done ? "☑ " : ""}${x.text}`).join("\n") };
+      return `<div class="pt-okr-row pt-okr-kr"><span class="pt-okr-text">${esc(k.text)}${k.type === "yesno" ? ` <span class="pt-muted">· yes/no</span>` : ""}</span>`
+        + `<span class="pt-okr-prog">${prog}</span>`
+        + `<span class="pt-ai-btns">${btn("edit-kr", "✎", data, false, k.type === "number" ? "Update the current value, or edit" : "Edit")}${btn("del-kr", "✕", { raw: k.raw, text: k.text }, false, "Remove this key result")}</span></div>`
+        + k.steps.map((x, j) => `<div class="pt-okr-step${x.done ? " is-done" : ""}">${btn("step-toggle", x.done ? "☑" : "☐", { raw: k.raw, i: j }, false, x.done ? "Mark this step as not done" : "Mark this step as done")}<span>${esc(x.text)}</span></div>`).join("");
+    }).join("");
     h += `</div>`;
   });
   if (r) {
@@ -5107,7 +5177,7 @@ module.exports.core = { onMobile,
   renderPlanning, planRows, planMessages, normalizePlanCheck, planCheckAction, goalAction, planAction, goalLineWithText, projectChoices,
   setEventDone, eventKey, weekTracked, capacity, doneWithoutTime, withoutEstimate, EVENTS_SEC, PLANNING_PATH,
   CONFIG_PATH, VIEW_PATH, COMMANDS_FOLDER, DEFAULTS, MISS_REASONS,
-  getConfig, loadAll, render, run, makeEnv, descAction, projectAction, addProjectTask, okrAction, parseOkr, okrMessages, normalizeOkrCheck, OKR_SEC, replaceDesc, moveGoal, loadDescStore, descHash, normalizeDescCheck, projectFolderText,
+  getConfig, loadAll, render, run, makeEnv, descAction, projectAction, addProjectTask, okrAction, parseOkr, parseSteps, okrMessages, normalizeOkrCheck, OKR_SEC, replaceDesc, moveGoal, loadDescStore, descHash, normalizeDescCheck, projectFolderText,
   wordDiff, normalizeRefine, backlogTasks, startJob, jobText, Stopped, feedStream, answerText, llmStats, statsText, batchMessages, cancelTask, cancelLine, isCancelled, syncCalendar, syncSummary, gcalConnected, gcalLoadState, setClock, parseClockRange, slotOf, fmtClock, pullSlot, GCAL_STATE, GCAL_TOKEN, parseDur, fmtDur, timeOf, setTimes, addTime, cleanRecurrence, tSum, Cancelled, Handoff, inboxFree, normalizeRecord, parseReview, inboxJobs, REVIEW_PATH, REVIEW_SNAP, INBOX_TEMPLATE, normPriority, PROJECT_PRIOS, rollRoutines, routinePathTest, nextOccurrence, ruleOf, freqOf, classifyTasks, toggleDoneLine, AI_REQ, AI_RES, SHORTCUT_SEP, splitMeta, getDate, setDate, prioOf, setPrio, newTask, isMoved,
   parseWeek, parseItems, parseFields, setField, setStatus, findSection, insertIntoSection, scoreGoal, inboxItems, backlogItems,
   normPriority, migratePriorities, weekId, weekStart, shiftWeek, weeksBetween, weekRange, weekNote, projectNote, routineNote, itemMessages, notesMessages, extractJson, stripThink,
