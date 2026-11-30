@@ -111,6 +111,72 @@ class PtModal {
   }
 }
 const Modal = (obsidian && obsidian.Modal) || (typeof document !== "undefined" ? PtModal : null);
+
+/* ---- Updating in place: only the parts of the page that changed are replaced, so the scroll position,
+   open sections, the clicked card and typed filters stay. Also used when Dataview re-runs the view after a file changes. */
+// <morph>
+function cardKey(el) {
+  const c = el.closest && el.closest(".pt-card");
+  if (!c) return "";
+  if (c.dataset.key) return c.dataset.key;
+  const a = c.querySelector("a.pt-link"), h = c.querySelector(".pt-h");
+  return (a && a.dataset.href) || (h && h.textContent) || "";
+}
+/** Stable name of a <details> section: its card + its summary without counts. */
+function detailsKey(d) {
+  const s = d.querySelector("summary");
+  return cardKey(d) + "|" + (d.className || "") + "|" + (s ? s.textContent.replace(/\d+/g, "").replace(/\s+/g, " ").trim() : "");
+}
+/** Identity used to match old and new nodes: task rows by note + text, cards by their project/title. */
+function nodeKey(n) {
+  if (n.nodeType !== 1) return null;
+  if (n.dataset.key) return n.dataset.key;
+  if (n.classList.contains("pt-task")) return "task|" + (n.dataset.path || "") + "|" + (n.dataset.text || "");
+  if (n.classList.contains("pt-card")) { const k = cardKey(n); return k ? "card|" + k : null; }
+  if (n.tagName === "DETAILS") return "details|" + detailsKey(n);
+  return null;
+}
+function syncAttrs(a, b) {
+  const keepOpen = (name) => name === "open" && a.tagName === "DETAILS";
+  for (const { name } of [...a.attributes]) if (!b.hasAttribute(name) && !keepOpen(name)) a.removeAttribute(name);
+  for (const { name, value } of [...b.attributes]) if (!keepOpen(name) && a.getAttribute(name) !== value) a.setAttribute(name, value);
+  if (a.tagName === "INPUT") {
+    if (a.type === "checkbox" || a.type === "radio") a.checked = b.hasAttribute("checked");
+    else if (b.hasAttribute("value") && a !== document.activeElement) a.value = b.getAttribute("value");
+  }
+  if (a.tagName === "BUTTON" || a.tagName === "SELECT" || a.tagName === "INPUT") a.disabled = b.hasAttribute("disabled");
+}
+function morphChildren(a, b) {
+  const olds = [...a.childNodes], used = new Set(), byKey = new Map();
+  for (const n of olds) { const k = nodeKey(n); if (k !== null && !byKey.has(k)) byKey.set(k, n); }
+  let free = 0; // next old unkeyed node to try, in order
+  const final = [...b.childNodes].map((m) => {
+    const k = nodeKey(m);
+    let n = null;
+    if (k !== null) { const c = byKey.get(k); if (c && !used.has(c) && c.nodeName === m.nodeName) n = c; }
+    else {
+      for (let i = free; i < olds.length; i++) {
+        const c = olds[i];
+        if (!used.has(c) && nodeKey(c) === null && c.nodeName === m.nodeName) { n = c; free = i + 1; break; }
+      }
+    }
+    if (!n) return m;
+    used.add(n);
+    if (n.nodeType === 1) { if (!n.isEqualNode(m)) morph(n, m); }
+    else if (n.nodeValue !== m.nodeValue) n.nodeValue = m.nodeValue;
+    return n;
+  });
+  final.forEach((n, i) => { if (a.childNodes[i] !== n) a.insertBefore(n, a.childNodes[i] || null); });
+  while (a.childNodes.length > final.length) a.removeChild(a.lastChild);
+}
+function morph(a, b) { syncAttrs(a, b); morphChildren(a, b); }
+/** Replace root's content with html, touching only what changed. */
+function patchHtml(root, html) {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = html;
+  morphChildren(root, tpl.content);
+}
+// </morph>
 /** Dialog for the estimate and the time spent. Resolves {est, active, passive} in minutes (null = clear), or null when cancelled. */
 function timeDialog(core, title, text, hint) {
   return new Promise((resolve) => {
@@ -258,12 +324,50 @@ function confirmDialog(title, text, okLabel) {
   });
 }
 
-const root = dv.el("div", "", { cls: "pt-root" });
+/* One state per note and mode, kept across Dataview's re-runs (it re-runs the whole view when a file changes):
+   the page element itself (put back as it was, then updated in place), the tab, open sections and scroll position. */
+const viewInput = (typeof input === "object" && input) || {};
+const views = (window.__ptViews = window.__ptViews || {});
+const viewKey = dv.currentFilePath + "|" + (viewInput.mode || "home");
+const vs = views[viewKey] || (views[viewKey] = { roots: [], open: {}, scroll: null, target: undefined });
+let root = dv.el("div", "", { cls: "pt-root" });
+const reused = vs.roots.find((r) => !r.isConnected);
+if (reused) { root.replaceWith(reused); root = reused; }
+else { vs.roots.push(root); if (vs.roots.length > 4) { const i = vs.roots.findIndex((r) => !r.isConnected); vs.roots.splice(i < 0 ? 0 : i, 1); } }
+const scroller = () => {
+  for (let el = root.parentElement; el && el !== document.body; el = el.parentElement) {
+    const o = getComputedStyle(el).overflowY;
+    if ((o === "auto" || o === "scroll") && el.scrollHeight > el.clientHeight) return el;
+  }
+  return null;
+};
+if (!root.__ptWatch) {
+  root.__ptWatch = true;
+  root.addEventListener("toggle", (e) => { if (e.target.tagName === "DETAILS" && root.isConnected) vs.open[detailsKey(e.target)] = e.target.open; }, true);
+}
+let scrollEl = null;
+const watchScroll = () => {
+  const el = scroller();
+  if (!el || el === scrollEl) return;
+  scrollEl = el;
+  el.addEventListener("scroll", () => { if (root.isConnected) vs.scroll = el.scrollTop; }, { passive: true }); // not while Dataview has emptied the note
+};
+const RUN = {};
+/** addEventListener at most once per element per run: elements kept between updates keep working, without doubles. */
+function on(el, type, fn) {
+  if (!el) return;
+  const k = "__pt_" + type, prev = el[k];
+  if (prev && prev.run === RUN) return;
+  if (prev) el.removeEventListener(type, prev.fn);
+  el.addEventListener(type, fn);
+  el[k] = { run: RUN, fn };
+}
 try {
   const core = await loadCore();
   const env = core.makeEnv(obsApp, {});
   const cfg = core.getConfig(obsApp);
-  const opts = Object.assign({}, (typeof input === "object" && input) || {});
+  const opts = Object.assign({}, viewInput);
+  if (opts.target === undefined && vs.target !== undefined) opts.target = vs.target;
   const mode = opts.mode || "home";
   if (mode === "week" || mode === "analytics") opts.completions = completionsByWeek(core.routinePathTest(obsApp));
   if (mode === "home") {
@@ -291,7 +395,14 @@ try {
     catch (e) { console.error("[tracker] calendar", e); if (!quiet || /sign-in|connect/i.test(String(e.message))) notify(`Calendar: ${e.message || e}`); return null; } // offline: stay quiet
     finally { window.__ptrackCalBusy = false; }
   };
-  const draw = async () => { root.innerHTML = await core.render(obsApp, mode, dv.currentFilePath, opts); bind(); };
+  const draw = async () => {
+    const html = await core.render(obsApp, mode, dv.currentFilePath, opts);
+    const el = scrollEl || scroller(), top = el ? el.scrollTop : null;
+    patchHtml(root, html);
+    root.querySelectorAll("details").forEach((d) => { const k = detailsKey(d); if (k in vs.open && d.open !== vs.open[k]) d.open = vs.open[k]; });
+    bind();
+    if (el && top !== null && el.scrollTop !== top) el.scrollTop = top;
+  };
   const logTime = async (row, hint) => {
     const title = (row.querySelector(".pt-task-text") || {}).textContent || "Task";
     const v = await timeDialog(core, title, row.dataset.text, hint);
@@ -302,18 +413,18 @@ try {
   };
 
   function bind() {
-    root.querySelectorAll("a.pt-link").forEach((a) => a.addEventListener("click", (ev) => {
+    root.querySelectorAll("a.pt-link").forEach((a) => on(a, "click", (ev) => {
       ev.preventDefault();
       obsApp.workspace.openLinkText(a.dataset.href, dv.currentFilePath, ev.ctrlKey || ev.metaKey);
     }));
-    root.querySelectorAll("button[data-cmd]").forEach((b) => b.addEventListener("click", () => {
+    root.querySelectorAll("button[data-cmd]").forEach((b) => on(b, "click", () => {
       const id = "templater-obsidian:" + b.dataset.cmd;
       if (obsApp.commands.commands[id]) obsApp.commands.executeCommandById(id);
       else notify(`Add “${b.dataset.cmd}” under Settings → Templater → Template hotkeys, then this button works.`);
     }));
 
     // Projects note: priority / status dropdowns write the project's properties (Dataview then re-renders)
-    root.querySelectorAll("select.pt-select").forEach((sel) => sel.addEventListener("change", async () => {
+    root.querySelectorAll("select.pt-select").forEach((sel) => on(sel, "change", async () => {
       const file = obsApp.vault.getAbstractFileByPath(sel.dataset.path);
       if (!file) { notify("Couldn't find that project note any more."); return; }
       sel.disabled = true;
@@ -321,7 +432,7 @@ try {
       catch (e) { notify(`Couldn't save: ${e.message || e}`); sel.disabled = false; }
     }));
     // Projects note: rate / write descriptions with the local model
-    root.querySelectorAll("button[data-desc]").forEach((b) => b.addEventListener("click", async () => {
+    root.querySelectorAll("button[data-desc]").forEach((b) => on(b, "click", async () => {
       root.querySelectorAll("button[data-desc]").forEach((x) => { x.disabled = true; });
       b.textContent = b.dataset.desc === "generate" ? "✨ Writing…" : b.dataset.desc.includes("check") ? "Checking…" : "Saving…";
       try { const msg = await core.descAction(env, b.dataset.desc, b.dataset.path); if (msg) notify(msg); }
@@ -329,7 +440,7 @@ try {
       await draw();
     }));
 
-    root.querySelectorAll("button[data-cal]").forEach((b) => b.addEventListener("click", async () => {
+    root.querySelectorAll("button[data-cal]").forEach((b) => on(b, "click", async () => {
       b.disabled = true; b.textContent = "Syncing…";
       await calSync({ quiet: false, force: true });
       await draw();
@@ -337,13 +448,14 @@ try {
 
     // Active projects: filter the cards as you type
     const filter = root.querySelector("input.pt-filter");
-    if (filter) filter.addEventListener("input", () => {
+    const applyFilter = () => {
       const q = filter.value.trim().toLowerCase();
       root.querySelectorAll(".pt-proj-card").forEach((c) => { c.style.display = !q || c.dataset.name.includes(q) || c.textContent.toLowerCase().includes(q) ? "" : "none"; });
-    });
+    };
+    if (filter) { on(filter, "input", applyFilter); if (filter.value) applyFilter(); }
 
     // Home: reorder this week's projects (moves the goal lines in the week note)
-    root.querySelectorAll("button[data-move]").forEach((b) => b.addEventListener("click", async () => {
+    root.querySelectorAll("button[data-move]").forEach((b) => on(b, "click", async () => {
       root.querySelectorAll("button[data-move]").forEach((x) => { x.disabled = true; });
       try { if (!(await core.moveGoal(obsApp, b.dataset.week, b.dataset.raw, Number(b.dataset.move)))) notify("Couldn't move it — the week note changed. Try again."); }
       catch (e) { console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
@@ -351,7 +463,7 @@ try {
     }));
 
     // ＋ Add task (project page, Planning, Home): backlog / this week / next week, ⏳ day, 📅 deadline, ≈ estimate, 🕒 time
-    root.querySelectorAll("button[data-addtask]").forEach((b) => b.addEventListener("click", async () => {
+    root.querySelectorAll("button[data-addtask]").forEach((b) => on(b, "click", async () => {
       const m = window.moment, iso = (x) => x.format("YYYY-MM-DD");
       const cur = m().format("GGGG-[W]WW"), next = m().add(1, "week").format("GGGG-[W]WW");
       const nextMon = m().add(1, "week").startOf("isoWeek");
@@ -374,9 +486,9 @@ try {
     }));
 
     // Planning: this week / next week
-    root.querySelectorAll("button[data-plantab]").forEach((b) => b.addEventListener("click", async () => { opts.target = b.dataset.plantab; await draw(); }));
+    root.querySelectorAll("button[data-plantab]").forEach((b) => on(b, "click", async () => { opts.target = vs.target = b.dataset.plantab; await draw(); }));
     // Planning: set / edit / remove a week's goal
-    root.querySelectorAll("button[data-goal]").forEach((b) => b.addEventListener("click", async () => {
+    root.querySelectorAll("button[data-goal]").forEach((b) => on(b, "click", async () => {
       const ds = b.dataset, act = ds.goal;
       let a = { raw: ds.raw, project: ds.project };
       if (act === "set" || act === "edit") {
@@ -390,14 +502,14 @@ try {
       await draw();
     }));
     // Planning: pick a backlog task for the week
-    root.querySelectorAll("button[data-plan]").forEach((b) => b.addEventListener("click", async () => {
+    root.querySelectorAll("button[data-plan]").forEach((b) => on(b, "click", async () => {
       b.disabled = true;
       try { notify(await core.planAction(env, b.dataset.plan, b.dataset.week, { project: b.dataset.project, raw: b.dataset.raw })); }
       catch (e) { console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
       await draw();
     }));
     // Planning: the model's plan check
-    root.querySelectorAll("button[data-plancheck]").forEach((b) => b.addEventListener("click", async () => {
+    root.querySelectorAll("button[data-plancheck]").forEach((b) => on(b, "click", async () => {
       root.querySelectorAll("button[data-plancheck]").forEach((x) => { x.disabled = true; });
       if (b.dataset.plancheck === "check") b.textContent = "Checking…";
       try { const msg = await core.planCheckAction(env, b.dataset.plancheck, b.dataset.week, b.dataset.i, b.dataset.j); if (msg) notify(msg); }
@@ -405,7 +517,7 @@ try {
       await draw();
     }));
     // Calendar events are to-dos too: ticking one writes a done line to the week note
-    root.querySelectorAll("input[data-event]").forEach((box) => box.addEventListener("click", async (ev) => {
+    root.querySelectorAll("input[data-event]").forEach((box) => on(box, "click", async (ev) => {
       ev.stopPropagation();
       box.disabled = true;
       try {
@@ -416,7 +528,7 @@ try {
     }));
 
     // Project page: objectives & key results
-    root.querySelectorAll("button[data-okr]").forEach((b) => b.addEventListener("click", async () => {
+    root.querySelectorAll("button[data-okr]").forEach((b) => on(b, "click", async () => {
       const act = b.dataset.okr, ds = b.dataset;
       let a = { raw: ds.raw };
       if (act === "add-o" || act === "edit-o") {
@@ -446,7 +558,7 @@ try {
     }));
 
     // Project page: tasks vs goals, duplicates (local model)
-    root.querySelectorAll("button[data-ai]").forEach((b) => b.addEventListener("click", async () => {
+    root.querySelectorAll("button[data-ai]").forEach((b) => on(b, "click", async () => {
       root.querySelectorAll("button[data-ai]").forEach((x) => { x.disabled = true; });
       if (b.dataset.ai === "analyze") b.textContent = "Analyzing…";
       if (b.dataset.ai === "refine") b.textContent = "Refining…";
@@ -458,7 +570,7 @@ try {
     // Task rows: tick (through the Tasks plugin, so ✅ dates and 🔁 recurrence work), time, edit, open
     root.querySelectorAll(".pt-task").forEach((row) => {
       const check = row.querySelector(".pt-task-check");
-      check.addEventListener("click", async (ev) => {
+      on(check, "click", async (ev) => {
         ev.stopPropagation();
         check.disabled = true;
         const wasDone = row.classList.contains("is-done");
@@ -473,8 +585,8 @@ try {
         if (ok && !wasDone && cfg.log_time_on_done && row.dataset.est && !row.dataset.active && !row.dataset.recurring)
           await logTime(row, "Done! How long did it take? (Cancel to skip.)");
       });
-      row.querySelector('[data-act="time"]').addEventListener("click", () => logTime(row).catch((e) => { console.error("[tracker] time", e); notify(`Tracker: ${e.message || e}`); }));
-      row.querySelector('[data-act="edit"]').addEventListener("click", async () => {
+      on(row.querySelector('[data-act="time"]'), "click", () => logTime(row).catch((e) => { console.error("[tracker] time", e); notify(`Tracker: ${e.message || e}`); }));
+      on(row.querySelector('[data-act="edit"]'), "click", async () => {
         const api = tasksApi();
         if (api && api.editTaskLineModal) {
           const ok = await changeLine(row, async (line) => { const r = await api.editTaskLineModal(line); return r ? r : null; });
@@ -485,7 +597,7 @@ try {
         }
       });
       const clock = row.querySelector('[data-act="clock"]');
-      if (clock) clock.addEventListener("click", async () => {
+      if (clock) on(clock, "click", async () => {
         const title = (row.querySelector(".pt-task-text") || {}).textContent || "Task";
         const v = await clockDialog(core, title, clock.dataset.clock);
         if (v === null) return;
@@ -495,13 +607,13 @@ try {
         await draw();
       });
       const unplan = row.querySelector('[data-act="unplan"]');
-      if (unplan) unplan.addEventListener("click", async () => {
+      if (unplan) on(unplan, "click", async () => {
         try { notify(await core.planAction(env, "unplan", unplan.dataset.week, { path: row.dataset.path, line: row.dataset.line, text: row.dataset.text })); }
         catch (e) { console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
         await draw();
       });
       const cancel = row.querySelector('[data-act="cancel"]');
-      if (cancel) cancel.addEventListener("click", async () => {
+      if (cancel) on(cancel, "click", async () => {
         const title = (row.querySelector(".pt-task-text") || {}).textContent || "Task";
         const reason = await cancelDialog(title);
         if (reason === null) return;
@@ -518,12 +630,15 @@ try {
           if (mode === "home") setTimeout(() => row.remove(), 500); else await draw();
         } catch (e) { console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
       });
-      row.querySelector('[data-act="open"]').addEventListener("click", () => {
+      on(row.querySelector('[data-act="open"]'), "click", () => {
         obsApp.workspace.openLinkText(row.dataset.path, "", false, { eState: { line: Number(row.dataset.line) } });
       });
     });
   }
   await draw();
+  watchScroll();
+  // Re-run by Dataview: the page was put back as it was; return to where you were
+  if (reused && vs.scroll !== null && scrollEl && Math.abs(scrollEl.scrollTop - vs.scroll) > 2) scrollEl.scrollTop = vs.scroll;
   if (mode === "home") { const r = await calSync(); if (r) await draw(); }
 } catch (e) {
   console.error("[tracker]", e);
