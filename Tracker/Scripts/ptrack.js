@@ -4253,7 +4253,7 @@ function weekTaskList(d, w) {
 const cleanText = (s) => String(s || "").replace(/\s+/g, " ").trim();
 /** opts: due / scheduled (YYYY-MM-DD), est ("1h30m"), time ("14:30" or "14:30-15:30"),
  *  week: false = backlog, true = this week, or a week id ("2026-W49") → ## Planned with [week::]. */
-async function addProjectTask(env, path, text, { due = "", scheduled = "", est = "", time = "", week = false } = {}) {
+async function addProjectTask(env, path, text, { due = "", scheduled = "", est = "", time = "", week = false, unplanned = false } = {}) {
   const { app } = env, cfg = getConfig(app);
   const p = listProjects(app, cfg).find((x) => x.path === path);
   if (!p) throw new Error("not a tracked project");
@@ -4268,21 +4268,23 @@ async function addProjectTask(env, path, text, { due = "", scheduled = "", est =
   if (time && !scheduled && !due) throw new Error("a set time needs a day — pick the scheduled day too");
   const today = env.moment().format("YYYY-MM-DD"), cur = weekId(env.moment());
   const wid = week === true ? cur : week && weekStart(String(week)) ? String(week) : null;
+  if (unplanned && !wid) throw new Error("unplanned work belongs to a week — pick the week");
   const lines = descs.map((d) => {
     let l = newTask(cfg, `- [ ] ${d}`, today);
     if (wid) l = setField(l, "week", wid);
+    if (unplanned) l = setField(l, "unplanned", addFrom(parseFields(l).unplanned, wid)); // came up during the week, outside the plan
     if (estMin) l = setTime(l, "est", estMin);
     if (scheduled) l = setDate(l, "scheduled", scheduled);
     if (due) l = setDate(l, "due", due);
     if (time) l = setClock(l, time);
     return l;
   });
-  await addToSection(app, path, wid ? PLANNED_SEC : "Backlog", lines);
+  await addToSection(app, path, !wid ? "Backlog" : unplanned ? UNPLANNED_SEC : PLANNED_SEC, lines);
   const what = descs.length === 1 ? `“${descs[0]}”` : `${descs.length} tasks`;
   const bits = [scheduled && `⏳ ${scheduled}`, due && `📅 ${due}`, estMin && `≈ ${fmtDur(estMin)}`, time && `🕒 ${time}`].filter(Boolean);
   const where = !wid ? "the backlog" : wid === cur ? `this week (${wid})` : wid === shiftWeek(cur, 1) ? `next week (${wid})` : wid;
   const off = wid && scheduled && weekId(env.moment(scheduled, "YYYY-MM-DD")) !== wid ? ` — note: ⏳ ${scheduled} isn't in ${wid}` : "";
-  return `Added ${what} to ${where}${bits.length ? ` · ${bits.join(" · ")}` : ""}${off}`;
+  return `Added ${what} to ${where}${unplanned ? " (unplanned)" : ""}${bits.length ? ` · ${bits.join(" · ")}` : ""}${off}`;
 }
 /** Projects to choose from when adding a task outside a project page: active first, by priority. */
 function projectChoices(app) {

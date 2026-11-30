@@ -16,6 +16,18 @@ suite("planning", async ({ core, check, fresh }) => {
     let err = ""; try { await core.addProjectTask(env, B, "x", o); } catch (e) { err = e.message; }
     check(`refused: ${JSON.stringify(o)}`, re.test(err), err);
   }
+  { // unplanned work: this week, ## Unplanned, [unplanned:: week] — counted as unplanned in analytics
+    const f2 = fresh(), app2 = makeApp(f2), env2 = makeEnv(app2);
+    const m2 = await core.addProjectTask(env2, B, "Fix the broken RSS feed", { week: "2026-W46", unplanned: true, est: "30m" });
+    const un = (f2[B].split("## Unplanned\n")[1] || "").split(/\n## /)[0];
+    check("unplanned → ## Unplanned with week and marker", /^- \[ \] Fix the broken RSS feed \[week:: 2026-W46\] \[unplanned:: 2026-W46\] \[est:: 30m\]/m.test(un), f2[B]);
+    check("message says unplanned", /this week \(2026-W46\) \(unplanned\)/.test(m2), m2);
+    const d2 = await core.loadAll(app2);
+    const t2 = [...d2.sel.get("2026-W46").get(B).here].find((t) => /RSS feed/.test(t.text || t.raw || ""));
+    check("seen as unplanned in its week", t2 && (t2.unplannedIn || []).includes("2026-W46") && t2.inUnplanned, JSON.stringify(t2 && t2.unplannedIn));
+    let err = ""; try { await core.addProjectTask(env2, B, "x", { unplanned: true }); } catch (e) { err = e.message; }
+    check("unplanned without a week refused", /belongs to a week/.test(err), err);
+  }
   check("project choices: active first", core.projectChoices(app)[0].label.includes("P"), JSON.stringify(core.projectChoices(app).slice(0, 2)));
 
   // ---- goals for next week: set, edit (fields kept), remove

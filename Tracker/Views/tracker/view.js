@@ -471,7 +471,7 @@ try {
       if (!b.dataset.path) fields.push({ k: "project", label: "Project", type: "select", options: core.projectChoices(obsApp).map((x) => [x.path, x.label]) });
       fields.push(
         { k: "text", label: "Task", sub: "start with a verb · one task per line", type: "textarea", placeholder: "Book the haul-out", required: true },
-        { k: "week", label: "Plan for", type: "select", value: b.dataset.week || "", options: [["", "Backlog — not planned yet"], [cur, `This week · ${cur}`], [next, `Next week · ${next}`]] },
+        { k: "week", label: "Plan for", sub: "unplanned = came up during the week, outside the plan", type: "select", value: b.dataset.week || "", options: [["", "Backlog — not planned yet"], [cur, `This week · ${cur} · planned`], [`${cur}|unplanned`, `This week · ${cur} · unplanned`], [next, `Next week · ${next} · planned`]] },
         { k: "scheduled", label: "⏳ Day to do it", sub: "optional", type: "date", quick: [["None", ""], ["Today", iso(m())], ["Tomorrow", iso(m().add(1, "day"))], ["Next Mon", iso(nextMon)]] },
         { k: "due", label: "📅 Deadline", sub: "optional", type: "date", quick: [["None", ""], ["Sunday", iso(m().endOf("isoWeek"))], ["Next Sunday", iso(m().add(1, "week").endOf("isoWeek"))], ["End of month", iso(m().endOf("month"))]] },
         { k: "est", label: "≈ Estimate", sub: "hands-on time", placeholder: "e.g. 45m, 1h30m", quick: [["15m", "15m"], ["30m", "30m"], ["1h", "1h"], ["2h", "2h"], ["4h", "4h"]] },
@@ -479,7 +479,7 @@ try {
       const v = await formDialog("＋ Add task", "Gets today's ➕ created date. Planned for a week → the project's “Planned” section; otherwise its backlog.", fields, "Add");
       if (!v) return;
       try {
-        notify(await core.addProjectTask(env, b.dataset.path || v.project, v.text, { week: v.week || false, scheduled: v.scheduled, due: v.due, est: v.est, time: v.time }));
+        notify(await core.addProjectTask(env, b.dataset.path || v.project, v.text, { week: (v.week || "").split("|")[0] || false, unplanned: /\|unplanned$/.test(v.week || ""), scheduled: v.scheduled, due: v.due, est: v.est, time: v.time }));
         if (v.time && (await core.gcalConnected(obsApp))) await calSync({ force: true });
       } catch (e) { console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
       await draw();
