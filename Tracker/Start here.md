@@ -4,6 +4,8 @@ Weekly goals for many projects: pick 5–7 projects a week, set one goal each, p
 
 Everything lives in this `Tracker` folder. Your project folders stay where they are.
 
+This note is for setting it up. **[[User guide]]** describes everything it does, how to use it, and where it keeps your data.
+
 ---
 
 ## 1. Put the folder in your vault (Mac)

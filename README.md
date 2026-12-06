@@ -11,7 +11,8 @@ Everything is plain Markdown. It runs on the Mac and on the iPhone.
 ```
 .
 ├── Tracker/                  # the planning system (copy this into your vault)
-│   ├── Start here.md         # full setup guide and user manual
+│   ├── Start here.md         # setup guide and troubleshooting
+│   ├── User guide.md         # complete user guide: every feature, the note format, settings
 │   ├── Home.md               # doing the week: today, this week, next week
 │   ├── Planning.md           # plan next week: goals, tasks, capacity, model check
 │   ├── Analytics.md          # 12-week trends, heatmap, miss reasons
@@ -48,7 +49,7 @@ Everything is plain Markdown. It runs on the Mac and on the iPhone.
   - Mac: [Ollama](https://ollama.com) (`ollama pull qwen2.5:7b-instruct`) or LM Studio
   - iPhone: Apple's on-device model, run through a Shortcut
 
-See [Tracker/Start here.md](Tracker/Start%20here.md) for step-by-step setup, the iPhone Shortcut, and troubleshooting.
+See [Tracker/Start here.md](Tracker/Start%20here.md) for step-by-step setup, the iPhone Shortcut, and troubleshooting. [Tracker/User guide.md](Tracker/User%20guide.md) describes every feature, the note format and all settings.
 
 ## Quick start
 
@@ -77,7 +78,7 @@ The script shows its plan and asks before changing anything. It remembers the va
 
 | Files in the vault | What the script does |
 |---|---|
-| `Tracker/Scripts/`, `Views/`, `Commands/`, `Start here.md`, `Home.md`, `Planning.md`, `Analytics.md`, `Projects.md`, `Active projects.md` | Replaces them with the repo's version |
+| `Tracker/Scripts/`, `Views/`, `Commands/`, `Start here.md`, `User guide.md`, `Home.md`, `Planning.md`, `Analytics.md`, `Projects.md`, `Active projects.md` | Replaces them with the repo's version |
 | `Tracker/Config.md` | Merges it. Your values stay, new settings are added with their defaults, and the help text is updated. |
 | `Tracker/Inbox.md` | Creates it only if it's missing. It never overwrites it. |
 | `Tracker/Weeks/`, `Tracker/AI/`, your projects, all other notes | Never touches them |
