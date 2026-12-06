@@ -74,6 +74,8 @@ Edit the values in the properties above. This note syncs, so both your Mac and y
 | `finance_project` | A project for that task (e.g. `"[[Finance]]"`). Empty = the task sits in the finance note itself. |
 | `currency` | Currency for spendings that don't name one, e.g. `EUR`. |
 | `llm_examples_per_project` | How many recent tasks per project the model sees as examples. Fewer = a shorter prompt = faster. |
+| `llm_feedback_examples` | How many of your recent inbox corrections (changes in the Classified inbox) the model sees as examples. 0 = none. Default 8. |
+| `llm_inbox_rules` | Your own extra rules for sorting the inbox, one per list item. **Suggest improvements** in the Classified inbox adds them here; edit or remove them any time. |
 | `llm_batch` | How many inbox items are sorted in one request. Every request carries your whole project list, so sorting 6 at a time reads it 6× less often. `1` = one at a time (slowest, sometimes slightly more careful). |
 | `llm_context` | Ollama only: the context window in tokens. The project list, the rules and the items must fit, or the start gets cut off. 8192 is plenty for ~40 projects; larger needs more memory. |
 | `llm_keep_alive` | Ollama only: how long the model stays loaded after a request (`30m`). Loading it again takes seconds to a minute. |

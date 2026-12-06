@@ -28,6 +28,25 @@ suite("planning", async ({ core, check, fresh }) => {
     let err = ""; try { await core.addProjectTask(env2, B, "x", { unplanned: true }); } catch (e) { err = e.message; }
     check("unplanned without a week refused", /belongs to a week/.test(err), err);
   }
+  { // ⏭ move a task planned for this week to next week
+    const f3 = fresh(), app3 = makeApp(f3), env3 = makeEnv(app3);
+    await core.addProjectTask(env3, B, "Fix the comments widget", { week: "2026-W46", scheduled: "2026-11-12", est: "1h" });
+    await core.addProjectTask(env3, B, "Answer the reader mail", { week: "2026-W46", unplanned: true });
+    let d3 = await core.loadAll(app3);
+    const page3 = await core.render(app3, "home", null, { tasks: [] });
+    const proj3 = await core.render(app3, "project", B, {});
+    check("⏭ shown on this week's tasks", /data-act="nextweek" data-week="2026-W47"/.test(proj3), "");
+    const t3 = [...d3.sel.get("2026-W46").get(B).here].find((t) => /comments widget/.test(t.text || t.raw));
+    let m3 = await core.planAction(env3, "move", "2026-W47", { path: B, line: t3.line, text: t3.text, scheduled: "2026-11-17" });
+    check("moved: week, ⏳ next week, history in from", /^- \[ \] Fix the comments widget \[week:: 2026-W47\] \[est:: 1h\].*⏳ 2026-11-17.*$/m.test(f3[B]) && /Fix the comments widget.*\[from:: 2026-W46\]/.test(f3[B]) && /carried over from 2026-W46/.test(m3), f3[B]);
+    d3 = await core.loadAll(app3);
+    const u3 = [...d3.sel.get("2026-W46").get(B).here].find((t) => /reader mail/.test(t.text || t.raw));
+    await core.planAction(env3, "move", "2026-W47", { path: B, line: u3.line, text: u3.text });
+    const pl3 = (f3[B].split("## Planned\n")[1] || "").split(/\n## /)[0];
+    check("unplanned task moved into ## Planned for next week, its unplanned mark kept", /Answer the reader mail.*\[week:: 2026-W47\]/.test(pl3) && /reader mail.*\[unplanned:: 2026-W46\]/.test(pl3) && !/reader mail/.test((f3[B].split("## Unplanned\n")[1] || "").split(/\n## /)[0]), f3[B]);
+    let e3 = ""; try { await core.planAction(env3, "move", "2026-W47", { path: B, line: 0, text: "nope" }); } catch (e) { e3 = e.message; }
+    check("move refused for a missing task", /changed since/.test(e3), e3);
+  }
   check("project choices: active first", core.projectChoices(app)[0].label.includes("P"), JSON.stringify(core.projectChoices(app).slice(0, 2)));
 
   // ---- goals for next week: set, edit (fields kept), remove

@@ -31,6 +31,8 @@ const DEFAULTS = {
   finance_project: "",          // project for the "Process new spendings" task; empty = in the finance file
   currency: "",                 // currency for spendings that don't say, e.g. EUR
   llm_examples_per_project: 3,
+  llm_feedback_examples: 8,     // inbox sorting: how many of your recent corrections the model sees as examples (0 = none)
+  llm_inbox_rules: [],          // inbox sorting: your own extra rules (added from the suggestions in Classified inbox)
   llm_batch: 6,                 // inbox items sorted per request (the project list is read once per request); 1 = one at a time
   llm_context: 8192,            // Ollama: context window in tokens — the project list must fit
   llm_keep_alive: "30m",        // Ollama: keep the model loaded between requests
@@ -117,7 +119,8 @@ function getConfig(app) {
   for (const k of Object.keys(DEFAULTS)) if (fm[k] !== undefined && fm[k] !== null && fm[k] !== "") cfg[k] = fm[k];
   cfg.project_roots = toArr(cfg.project_roots).map((r) => r.replace(/\/+$/, ""));
   cfg.weeks_folder = String(cfg.weeks_folder).replace(/\/+$/, "");
-  for (const k of ["goals_min", "goals_max", "focus_priority", "plan_next_week_from", "upcoming_days", "llm_flag_below", "llm_examples_per_project", "llm_batch", "llm_context", "calendar_default_minutes", "calendar_sync_minutes"]) cfg[k] = Number(cfg[k]);
+  cfg.llm_inbox_rules = toArr(cfg.llm_inbox_rules).map((x) => String(x).trim()).filter(Boolean);
+  for (const k of ["goals_min", "goals_max", "focus_priority", "plan_next_week_from", "upcoming_days", "llm_flag_below", "llm_examples_per_project", "llm_feedback_examples", "llm_batch", "llm_context", "calendar_default_minutes", "calendar_sync_minutes"]) cfg[k] = Number(cfg[k]);
   return cfg;
 }
 
@@ -1511,7 +1514,9 @@ async function inboxCatalog(app, cfg) {
   projects.forEach((p, i) => { p.id = `P${i + 1}`; });
   const refs = referenceNotes(app, cfg);
   refs.forEach((r, i) => { r.id = `R${i + 1}`; });
-  return { projects, refs };
+  const n = Number(cfg.llm_feedback_examples) || 0;
+  const corrections = n > 0 ? ((await loadFeedback(app)).corrections || []).slice(-n) : [];
+  return { projects, refs, corrections };
 }
 function refsText(refs) {
   return refs.length ? refs.map((r) => `${r.id} — ${r.name}${r.description ? `: ${r.description}` : ""}${r.keywords.length ? ` Keywords: ${r.keywords.join(", ")}.` : ""}`).join("\n") : "(none yet)";
@@ -1524,16 +1529,20 @@ function inboxRules(cfg) {
 - "amount", "currency", "date", "category": only for a spending: the amount as a number; the currency code${cfg.currency ? ` ("${cfg.currency}" if none is given)` : ` ("" if none is given)`}; the date as YYYY-MM-DD (resolve "yesterday" from today; today if none is given); a one-word category such as groceries, transport, home, health, eating-out, bills. Otherwise 0, "", "", "".
 - "priority": "high" = time-sensitive or blocking other work; "low" = nice to have; otherwise "medium".
 - "confidence": 0 to 1, how sure you are about the kind and where it goes.
-- "due": for a task, a deadline as YYYY-MM-DD only if one is given (resolve "next Friday" from today), otherwise "".`;
+- "due": for a task, a deadline as YYYY-MM-DD only if one is given (resolve "next Friday" from today), otherwise "".${(cfg.llm_inbox_rules || []).map((r) => `\n- ${r}`).join("")}`;
 }
 function inboxContext(cat, today) {
+  const fixes = (cat.corrections || []).map((c) => `- "${c.text}" → ${c.you.kind}${c.you.to && c.you.to !== "none" ? `, ${c.you.to}` : ""} (not ${c.model.kind}${c.model.to && c.model.to !== "none" ? `, ${c.model.to}` : ""})`);
   return `Today is ${today}.
 
 Projects (for tasks and ideas):
 ${catalogText(cat.projects)}
 
 Reference notes (for references):
-${refsText(cat.refs)}`;
+${refsText(cat.refs)}${fixes.length ? `
+
+The person corrected these earlier sortings — sort similar items the same way:
+${fixes.join("\n")}` : ""}`;
 }
 const INBOX_SYSTEM = "You sort a person's inbox: tasks and ideas into their projects, reference information into their reference notes, and money they spent into their spendings. You answer with a single JSON object and nothing else.";
 function itemMessages(cat, item, today, cfg) {
@@ -1718,8 +1727,12 @@ async function loadSnap(app) {
 }
 async function writeReview(app, cfg, records, sources, stamp) {
   if (!(await aiExists(app, AI_DIR))) await app.vault.adapter.mkdir(AI_DIR);
-  await app.vault.adapter.write(REVIEW_SNAP, JSON.stringify({ created: stamp, sources }, null, 1));
-  await writeFile(app, REVIEW_PATH, reviewNote(app, cfg, records, stamp));
+  const note = reviewNote(app, cfg, records, stamp);
+  // what the model decided, to compare with what you apply (→ the corrections log)
+  const parsed = parseReview(note), ordered = KINDS.flatMap((k) => records.filter((r) => r.kind === k));
+  const model = parsed.map((r, i) => ({ key: recKey(r), text: recText(r), kind: r.kind, to: recTo(r), conf: parsed.length === ordered.length && typeof ordered[i].conf === "number" ? Math.round(ordered[i].conf * 100) / 100 : null }));
+  await app.vault.adapter.write(REVIEW_SNAP, JSON.stringify({ created: stamp, sources, model }, null, 1));
+  await writeFile(app, REVIEW_PATH, note);
 }
 const recSummary = (rs) => KINDS.map((k) => [k, rs.filter((r) => r.kind === k).length]).filter(([, n]) => n).map(([k, n]) => `${n} ${KIND_NAME[k]}${n > 1 ? "s" : ""}`).join(", ");
 
@@ -1842,7 +1855,7 @@ function parseReview(content) {
       const sub = outdent(ls.slice(it.line + 1, blockEnd(ls, it)));
       const body = (it.task ? it.body : it.body.replace(/^(?:☐|💡|📎|💶)️?\s*/u, "")).trim();
       if (!stripFields(splitMeta(body).head)) continue;
-      out.push({ kind: k, body, fields: parseFields(body), sub });
+      out.push({ kind: k, body, fields: parseFields(body), sub, line: it.line, end: blockEnd(ls, it) });
     }
   }
   return out;
@@ -2039,12 +2052,15 @@ async function cmdApplyInbox(env) {
   const af = app.vault.getAbstractFileByPath(INBOX_ARCHIVE);
   if (af) await app.vault.modify(af, (await app.vault.read(af)).replace(/\s*$/, "\n") + entry);
   else await createFile(app, INBOX_ARCHIVE, `# Inbox archive\n\nWhat the inbox held, as you wrote it, each time Apply inbox filed it.\n${entry}`);
-  // 3. done: empty review
+  // 3. learn: what you changed compared with the model
+  let fbRes = { total: 0, corrected: 0 };
+  try { fbRes = await logFeedback(app, snap, recs, stamp); } catch (e) { console.error("[tracker] feedback", e); }
+  // 4. done: empty review
   await writeFile(app, REVIEW_PATH, EMPTY_REVIEW);
   await aiRemove(app, REVIEW_SNAP);
   const by = (t) => recs.filter((r) => r.dest.type === t).length;
   const made = [...new Set(recs.filter((r) => r.dest.type === "newproject").map((r) => r.dest.name))];
-  env.notice(`Inbox applied: ${by("project") + by("newproject")} to projects${made.length ? ` (new: ${made.join(", ")})` : ""} · ${by("note") + by("newref")} to reference notes${fin ? ` · ${spend.filter((l) => !/^\t/.test(l)).length} spending(s) → “Process ${fin.count} new spending(s)” task` : ""}${by("leave") ? ` · ${by("leave")} left in the inbox` : ""}${missed ? ` · ${missed} inbox line(s) changed after classifying were left in place` : ""}`, 9000);
+  env.notice(`Inbox applied: ${by("project") + by("newproject")} to projects${made.length ? ` (new: ${made.join(", ")})` : ""} · ${by("note") + by("newref")} to reference notes${fin ? ` · ${spend.filter((l) => !/^\t/.test(l)).length} spending(s) → “Process ${fin.count} new spending(s)” task` : ""}${by("leave") ? ` · ${by("leave")} left in the inbox` : ""}${missed ? ` · ${missed} inbox line(s) changed after classifying were left in place` : ""}${fbRes.corrected ? ` · ${fbRes.corrected} correction(s) logged for the model` : ""}`, 9000);
 }
 
 /** Process inbox: classify into the Classified inbox (or, when one is waiting, apply / open / redo it). */
@@ -2074,12 +2090,209 @@ async function cmdClassify(env) {
   if (await classifyInbox(env, cfg)) await env.open(REVIEW_PATH);
 }
 
+/* ---- Learning from your corrections. Every Apply compares what the model decided (kept in classified.json) with
+ * what you applied — after changing a kind or destination with ✎ or by editing the note — and logs the differences in
+ * Tracker/AI/classify-feedback.json. The latest corrections go into the prompt as examples; on request the model reads
+ * them all and suggests better project descriptions and extra rules, which you apply one by one. */
+const FEEDBACK_PATH = `${AI_DIR}/classify-feedback.json`;
+const recText = (r) => stripFields(splitMeta(r.body).head).trim();
+const recKey = (r) => recText(r).toLowerCase().replace(/\s+/g, " ");
+const recTo = (r) => (r.kind === "spending" ? "spendings" : r.fields.to ? linkLabel(r.fields.to) || "none" : "none");
+const destName = (d) => (!d ? "none" : d.type === "finance" ? "spendings" : d.name || "none");
+async function loadFeedback(app) {
+  try { return (await aiExists(app, FEEDBACK_PATH)) ? JSON.parse(await app.vault.adapter.read(FEEDBACK_PATH)) || {} : {}; } catch (e) { return {}; }
+}
+async function saveFeedback(app, fb) {
+  if (!(await aiExists(app, AI_DIR))) await app.vault.adapter.mkdir(AI_DIR);
+  await app.vault.adapter.write(FEEDBACK_PATH, JSON.stringify(fb, null, 1));
+}
+/** Compare the applied records with the model's answers; log the differences. Returns {total, corrected}. */
+async function logFeedback(app, snap, recs, stamp) {
+  const model = (snap && snap.model) || [];
+  if (!model.length) return { total: 0, corrected: 0 };
+  const used = new Set(), fb = await loadFeedback(app);
+  fb.corrections = fb.corrections || []; fb.runs = fb.runs || [];
+  let total = 0, corrected = 0;
+  for (const r of recs) {
+    if (!r.dest || ["leave", "delete"].includes(r.dest.type)) continue;
+    const k = recKey(r), mi = model.findIndex((m, i) => !used.has(i) && m.key === k);
+    if (mi < 0) continue; // text rewritten: can't tell what the model said
+    used.add(mi); total++;
+    const m = model[mi], you = { kind: r.kind, to: destName(r.dest) };
+    if (m.kind === you.kind && String(m.to).toLowerCase() === String(you.to).toLowerCase()) continue;
+    corrected++;
+    fb.corrections.push({ date: stamp, text: m.text, model: { kind: m.kind, to: m.to, conf: m.conf }, you });
+  }
+  if (total) fb.runs.push({ date: stamp, total, corrected });
+  fb.corrections = fb.corrections.slice(-300); fb.runs = fb.runs.slice(-100);
+  if (total) await saveFeedback(app, fb);
+  return { total, corrected };
+}
+/** Choices for ✎ on a classified item. */
+function classifyChoices(app) {
+  const cfg = getConfig(app);
+  return { projects: projectChoices(app).filter((p) => !p.label.startsWith("🔁")).map((p) => [p.path, p.label]), refs: referenceNotes(app, cfg).map((r) => [r.path, r.name]) };
+}
+/** ✎ on a classified item: change its kind and destination in the Classified inbox note. a = {body, kind, project, ref, newName} */
+async function changeClassified(env, i, a) {
+  const { app } = env;
+  const kind = KINDS.includes(a.kind) ? a.kind : null;
+  if (!kind) throw new Error("pick what it is");
+  let ok = false, what = "";
+  await editLines(app, REVIEW_PATH, (ls) => {
+    const r = parseReview(ls.join("\n"))[Number(i)];
+    if (!r || r.body !== a.body) return;
+    let body = ["check", "new", "to"].reduce((l, k) => setField(l, k, null), r.body);
+    if (kind !== "spending") body = ["amount", "currency", "date", "category"].reduce((l, k) => setField(l, k, null), body);
+    if (kind === "spending" && !parseFields(body).amount) body = setField(body, "amount", "?");
+    let to = "none";
+    if (kind === "task" || kind === "idea") {
+      const f = a.project && app.vault.getAbstractFileByPath(a.project);
+      if (f) { to = f.basename; body = setField(body, "to", linkTo(app, f.path, REVIEW_PATH, f.basename)); } else body = setField(body, "to", "none");
+    } else if (kind === "reference") {
+      const n = sanitizeName(cleanText(a.newName || "")), f = !n && a.ref && app.vault.getAbstractFileByPath(a.ref);
+      if (n) { to = n; body = setField(setField(body, "to", `[[${n}]]`), "new", "reference note"); }
+      else if (f) { to = f.basename; body = setField(body, "to", linkTo(app, f.path, REVIEW_PATH, f.basename)); }
+      else body = setField(body, "to", "none");
+    } else to = "spendings";
+    body = body.replace(/\s{2,}/g, " ").trim();
+    const block = [`- ${KIND_ICON[kind]} ${body}`, ...r.sub.map((l) => `\t${l}`)];
+    ls.splice(r.line, r.end - r.line);
+    if (!findSection(ls, REVIEW_SECS[kind])) { while (ls.length && ls[ls.length - 1].trim() === "") ls.pop(); ls.push("", `## ${REVIEW_SECS[kind]}`); }
+    insertIntoSection(ls, REVIEW_SECS[kind], block);
+    what = `${KIND_NAME[kind]}${kind === "spending" ? "" : ` → ${to}`}`; ok = true;
+  });
+  if (!ok) throw new Error("that line changed in the note since — try again");
+  return `Changed: ${what}. It's logged as a correction when you apply.`;
+}
+function feedbackStats(fb) {
+  const runs = (fb.runs || []).slice(-10), total = runs.reduce((a, r) => a + r.total, 0), corrected = runs.reduce((a, r) => a + r.corrected, 0);
+  return { runs: runs.length, total, corrected, acc: total ? Math.round((100 * (total - corrected)) / total) : null };
+}
+function feedbackMessages(cfg, cat, corrections) {
+  const system = "You improve how a local language model sorts a person's inbox into projects and reference notes. You read the mistakes it made and propose concrete, minimal fixes. You answer with one JSON object and nothing else.";
+  const user = `The model sorts each inbox item with this information.
+
+Projects (id — name [scope]: description, keywords, examples):
+${catalogText(cat.projects)}
+
+Reference notes:
+${refsText(cat.refs)}
+
+Rules it follows:
+${inboxRules(cfg)}
+
+Corrections the person made (the item → what the model said → what the person chose):
+${corrections.map((c) => `- "${c.text}" → model: ${c.model.kind}, ${c.model.to}${c.model.conf !== null && c.model.conf !== undefined ? ` (sure ${Math.round(c.model.conf * 100)}%)` : ""} → person: ${c.you.kind}, ${c.you.to}`).join("\n")}
+
+Find the patterns behind the mistakes (not single accidents) and propose:
+- "descriptions": projects or reference notes whose description or keywords are missing, too vague or overlap with another one, so items went to the wrong place. Each: "id" (P… or R…), "problem" (short), "description" (a better one-sentence description in the person's language, saying what belongs there), "keywords" (a few words that point to it; [] if none).
+- "rules": extra rules for the sorting, only for patterns the descriptions can't fix (e.g. what counts as an idea rather than a task for this person). Each: "rule" (one sentence, written as an instruction to the model), "why" (which corrections it fixes).
+- "summary": one or two sentences: what goes wrong most and the most useful fix.
+Propose nothing for a correction that looks like a one-off. Answer with JSON like {"summary":"…","descriptions":[{"id":"P2","problem":"…","description":"…","keywords":["…"]}],"rules":[{"rule":"…","why":"…"}]}`;
+  return [{ role: "system", content: system }, { role: "user", content: user }];
+}
+const FEEDBACK_SCHEMA = (ids) => ({ type: "object", properties: {
+  summary: { type: "string" },
+  descriptions: { type: "array", items: { type: "object", properties: { id: { type: "string", enum: ids }, problem: { type: "string" }, description: { type: "string" }, keywords: { type: "array", items: { type: "string" } } }, required: ["id", "problem", "description", "keywords"], additionalProperties: false } },
+  rules: { type: "array", items: { type: "object", properties: { rule: { type: "string" }, why: { type: "string" } }, required: ["rule", "why"], additionalProperties: false } },
+}, required: ["summary", "descriptions", "rules"], additionalProperties: false });
+function normalizeFeedback(out, cat) {
+  const all = [...cat.projects.map((p) => ({ ...p, kind: "project" })), ...cat.refs.map((r) => ({ ...r, kind: "reference" }))];
+  const byId = new Map(all.map((x) => [x.id, x])), seen = new Set();
+  const descriptions = [];
+  for (const d of Array.isArray(out && out.descriptions) ? out.descriptions : []) {
+    const x = byId.get(String(d && d.id).trim()), desc = cleanText(d && d.description);
+    if (!x || seen.has(x.id) || !desc) continue;
+    seen.add(x.id);
+    const kw = (Array.isArray(d.keywords) ? d.keywords : []).map(cleanText).filter(Boolean).filter((k) => !(x.keywords || []).some((o) => o.toLowerCase() === k.toLowerCase()));
+    if (desc === (x.description || "") && !kw.length) continue;
+    descriptions.push({ path: x.path, name: x.name, kind: x.kind, old: x.description || "", description: desc, keywords: kw, problem: cleanText(d.problem) });
+  }
+  const rules = (Array.isArray(out && out.rules) ? out.rules : []).map((r) => ({ rule: cleanText(r && r.rule), why: cleanText(r && r.why) })).filter((r) => r.rule);
+  return { summary: cleanText(out && out.summary), descriptions, rules };
+}
+/** Buttons on the feedback card: analyze, apply / skip a suggestion, remove one of your rules. */
+async function feedbackAction(env, act, i) {
+  const { app } = env, cfg = getConfig(app), key = "classify-feedback";
+  i = Number(i);
+  if (act === "rule-remove") {
+    const cf = app.vault.getAbstractFileByPath(CONFIG_PATH);
+    if (!cf) throw new Error(`can't find ${CONFIG_PATH}`);
+    let gone = "";
+    await app.fileManager.processFrontMatter(cf, (f) => { const rs = toArr(f.llm_inbox_rules); gone = rs.splice(i, 1)[0] || ""; f.llm_inbox_rules = rs; });
+    return gone ? `Rule removed: ${gone}` : "";
+  }
+  const store = await loadAnalysis(app);
+  if (act === "analyze") {
+    const fb = await loadFeedback(app), corr = (fb.corrections || []).slice(-60);
+    if (corr.length < 3) throw new Error("not enough corrections yet — at least 3 are needed");
+    const cat = await inboxCatalog(app, Object.assign({}, cfg, { llm_feedback_examples: 0 }));
+    const job = startJob(env, "🧪 Learning from your corrections", 1);
+    job.step(1, `${corr.length} correction(s)`);
+    try {
+      const ids = [...cat.projects.map((p) => p.id), ...cat.refs.map((r) => r.id)];
+      const out = extractJson(await llmChat(env, cfg, feedbackMessages(cfg, cat, corr), FEEDBACK_SCHEMA(ids.length ? ids : ["P1"])));
+      store[key] = Object.assign(normalizeFeedback(out, cat), { count: corr.length, created: env.moment().format("YYYY-MM-DD HH:mm") });
+    } catch (e) { if (e instanceof Stopped) return "Stopped — nothing changed."; throw e; }
+    finally { job.end(); }
+    await saveAnalysis(app, store);
+    const r = store[key];
+    return `🧪 ${r.descriptions.length} description change(s), ${r.rules.length} rule(s) suggested`;
+  }
+  const r = store[key];
+  if (!r) throw new Error("no suggestions — press Suggest improvements first");
+  let msg = "";
+  if (act === "clear") delete store[key];
+  else if (act === "desc-apply" || act === "desc-skip") {
+    const d = r.descriptions[i];
+    if (!d) throw new Error("that suggestion is gone");
+    if (act === "desc-apply") {
+      const f = app.vault.getAbstractFileByPath(d.path);
+      if (!f) throw new Error(`can't find ${d.path}`);
+      await app.fileManager.processFrontMatter(f, (fm) => { fm.description = d.description; if (d.keywords.length) fm.keywords = [...new Set([...toArr(fm.keywords), ...d.keywords])]; });
+      msg = `${d.name}: description${d.keywords.length ? " and keywords" : ""} updated`;
+    }
+    r.descriptions.splice(i, 1);
+  } else if (act === "rule-apply" || act === "rule-skip") {
+    const x = r.rules[i];
+    if (!x) throw new Error("that suggestion is gone");
+    if (act === "rule-apply") {
+      const cf = app.vault.getAbstractFileByPath(CONFIG_PATH);
+      if (!cf) throw new Error(`can't find ${CONFIG_PATH}`);
+      await app.fileManager.processFrontMatter(cf, (f) => { const rs = toArr(f.llm_inbox_rules); if (!rs.includes(x.rule)) rs.push(x.rule); f.llm_inbox_rules = rs; });
+      msg = `Rule added to Tracker/Config (llm_inbox_rules): ${x.rule}`;
+    }
+    r.rules.splice(i, 1);
+  } else throw new Error(`unknown action ${act}`);
+  if (store[key] && !r.descriptions.length && !r.rules.length) delete store[key];
+  await saveAnalysis(app, store);
+  return msg;
+}
+function feedbackCard(cfg, fb, r) {
+  const btn = (act, label, i, cta = false, title = "") => `<button class="pt-mini${cta ? " mod-cta" : ""}" data-fb="${act}"${i !== undefined ? ` data-i="${i}"` : ""}${title ? ` title="${esc(title)}"` : ""}>${label}</button>`;
+  const st = feedbackStats(fb), corr = fb.corrections || [];
+  let h = `<div class="pt-card pt-ai"><div class="pt-card-head"><span class="pt-h">🧪 Learning from your corrections</span>${corr.length >= 3 ? btn("analyze", r ? "↻ Suggest again" : "Suggest improvements", undefined, !r, "The local model reads your corrections and suggests better project descriptions and extra rules") : ""}</div>`;
+  h += `<div class="pt-muted pt-hint">${st.total ? `Last ${st.runs} run(s): ${st.total} item(s) applied, ${st.corrected} corrected — the model was right ${st.acc}% of the time. ` : ""}${corr.length} correction(s) logged. The latest ${Number(cfg.llm_feedback_examples) || 0} go into the prompt as examples.${corr.length < 3 ? " Suggestions need at least 3." : ""}</div>`;
+  if (corr.length) h += `<details class="pt-anytime"><summary class="pt-sub">Recent corrections <span class="pt-count">${Math.min(corr.length, 10)}</span></summary><ul class="pt-list">${corr.slice(-10).reverse().map((c) => `<li>${esc(c.text)} <span class="pt-muted">· <s>${esc(c.model.kind)} → ${esc(c.model.to)}</s> → ${esc(c.you.kind)} → ${esc(c.you.to)}</span></li>`).join("")}</ul></details>`;
+  if (cfg.llm_inbox_rules.length) h += `<details class="pt-anytime"><summary class="pt-sub">Your extra rules <span class="pt-count">${cfg.llm_inbox_rules.length}</span></summary>${cfg.llm_inbox_rules.map((x, i) => `<div class="pt-ai-row"><span>${esc(x)}</span><span class="pt-ai-btns">${btn("rule-remove", "✕", i, false, "Remove this rule")}</span></div>`).join("")}</details>`;
+  if (r) {
+    h += `<div class="pt-sub">Suggestions <span class="pt-muted">${esc(r.created)} · from ${r.count} correction(s)</span></div>`;
+    if (r.summary) h += `<div class="pt-ai-summary">${esc(r.summary)}</div>`;
+    h += r.descriptions.map((d, i) => { const [o, nw] = wordDiff(d.old || "", d.description); return `<div class="pt-ai-row"><div class="pt-diff"><div class="pt-diff-kind">${d.kind === "project" ? "Project" : "Reference note"} ${esc(d.name)}${d.problem ? ` <span class="pt-muted">· ${esc(d.problem)}</span>` : ""}</div>${d.old ? `<div class="pt-diff-old">− ${o}</div>` : ""}<div class="pt-diff-new">+ ${d.old ? nw : esc(d.description)}</div>${d.keywords.length ? `<div class="pt-muted">＋ keywords: ${esc(d.keywords.join(", "))}</div>` : ""}</div><div class="pt-ai-btns">${btn("desc-apply", "✔ Apply", i, true, "Write this description (and keywords) into the note's properties")}${btn("desc-skip", "Skip", i)}</div></div>`; }).join("");
+    h += r.rules.map((x, i) => `<div class="pt-ai-row"><div><b>＋ Rule:</b> ${esc(x.rule)}${x.why ? `<div class="pt-muted">${esc(x.why)}</div>` : ""}</div><div class="pt-ai-btns">${btn("rule-apply", "✔ Add", i, true, "Add to llm_inbox_rules in Tracker/Config")}${btn("rule-skip", "Skip", i)}</div></div>`).join("");
+    if (!r.descriptions.length && !r.rules.length) h += `<div class="pt-muted">Nothing to change. ${btn("clear", "OK")}</div>`;
+  }
+  return h + `</div>`;
+}
+
 /** The summary on top of Tracker/Classified inbox. */
 async function renderClassified(app) {
   const cfg = getConfig(app);
   const snap = await loadSnap(app);
   let h = `<div class="pt">`;
-  if (!snap) return h + `<div class="pt-empty">Nothing to review. <b>Process inbox</b> sorts your inbox into this note, and your inbox stays as it is until you apply it.</div>${buttons([["Process inbox", "Process inbox", true]])}</div>`;
+  const fbCard = feedbackCard(cfg, await loadFeedback(app), (await loadAnalysis(app))["classify-feedback"]);
+  if (!snap) return h + `<div class="pt-empty">Nothing to review. <b>Process inbox</b> sorts your inbox into this note, and your inbox stays as it is until you apply it.</div>${buttons([["Process inbox", "Process inbox", true]])}${fbCard}</div>`;
   const projects = listProjects(app, cfg);
   const recs = parseReview(await readPath(app, REVIEW_PATH));
   for (const r of recs) r.dest = resolveDest(app, cfg, r, projects);
@@ -2087,7 +2300,12 @@ async function renderClassified(app) {
   const newRefs = [...new Set(recs.filter((r) => r.dest && r.dest.type === "newref").map((r) => r.dest.name))];
   h += `<div class="pt-kpis">${kpi("To projects", n((r) => r.dest && r.dest.type === "project"))}${kpi("To reference notes", n((r) => r.dest && ["note", "newref"].includes(r.dest.type)), newRefs.length ? `new: ${esc(newRefs.join(", "))}` : "")}${kpi("Spendings", n((r) => r.kind === "spending"), `→ ${esc(cfg.finance_file)}`)}${kpi("No destination", n((r) => !r.dest), "asked when you apply")}${kpi("Unsure", n((r) => r.fields.check), "[check:: unsure]")}</div>`;
   h += `<div class="pt-muted pt-hint">Classified ${esc(snap.created || "")} from ${(snap.sources || []).length} inbox entr${(snap.sources || []).length === 1 ? "y" : "ies"}. Anything added to the inbox since then stays there.</div>`;
-  return h + buttons([["Apply inbox", "Apply inbox", true], ["Classify again", "Process inbox"]]) + `</div>`;
+  h += buttons([["Apply inbox", "Apply inbox", true], ["Classify again", "Process inbox"]]);
+  // each item with ✎ to change what it is and where it goes
+  h += `<div class="pt-card"><div class="pt-h">Items</div><div class="pt-muted pt-hint">✎ changes what an item is and where it goes. Changes are logged when you apply, so the model learns from them.</div>`
+    + recs.map((r, i) => { const t = recText(r), to = r.kind === "spending" ? "spendings" : r.dest ? `${r.dest.name}${r.dest.type === "newref" ? " (new)" : ""}` : r.wanted ? `${r.wanted} (doesn't exist)` : "no destination";
+      return `<div class="pt-ai-row pt-cls-row"><span>${KIND_ICON[r.kind]} ${esc(t)} <span class="pt-muted">→ ${esc(to)}</span>${r.fields.check ? ` <span class="pt-warn">unsure</span>` : ""}</span><span class="pt-ai-btns"><button class="pt-mini" data-cls="${i}" data-body="${esc(r.body)}" data-kind="${r.kind}" data-to="${esc(r.dest ? r.dest.path : "")}" data-text="${esc(t)}" title="Change what it is and where it goes">✎</button></span></div>`; }).join("") + `</div>`;
+  return h + fbCard + `</div>`;
 }
 
 /* ------------------------------------------------------------------ project review (LLM): tasks vs goals, duplicates
@@ -3453,6 +3671,7 @@ function taskRow(d, t, { showProject = true, done = false, keep = false, unplan 
     ${done ? "" : `<button class="pt-task-btn clickable-icon" data-act="clock" data-clock="${t.clock ? esc(parseFields(t.text).time || "") : ""}" title="Set time of day (goes to Google Calendar) or any time" aria-label="Set time">🕒</button>`}
     <button class="pt-task-btn clickable-icon" data-act="time" title="Estimate and time spent" aria-label="Time">⏱</button>
     <button class="pt-task-btn clickable-icon" data-act="edit" title="Edit dates and priority" aria-label="Edit">✎</button>
+    ${!done && !t.recurring && weekIds(parseFields(t.text).week)[0] === d.curId ? `<button class="pt-task-btn clickable-icon" data-act="nextweek" data-week="${esc(shiftWeek(d.curId, 1))}" title="Not this week — move to next week" aria-label="Move to next week">⏭</button>` : ""}
     ${unplan && !done ? `<button class="pt-task-btn clickable-icon" data-act="unplan" data-week="${esc(unplan)}" title="Not this week — back to the project's backlog" aria-label="Back to backlog">↩</button>` : ""}
     ${done ? "" : `<button class="pt-task-btn clickable-icon" data-act="cancel" title="Cancel — not done, left out of the scores" aria-label="Cancel task">✖</button>`}
     <button class="pt-task-btn clickable-icon" data-act="open" title="Open the note" aria-label="Open">↗</button>
@@ -4371,6 +4590,35 @@ async function planAction(env, act, wid, a = {}) {
     if (!ok) throw new Error("that task changed since — try again");
     return `Back to the backlog: ${desc}`;
   }
+  if (act === "move") { // reschedule a planned task to week `wid` (e.g. next week); history kept in [from:: …] like a carry-over
+    if (a.scheduled && !isIso(a.scheduled)) throw new Error("the day must be a date like 2026-12-14");
+    let ok = false, desc = "", from = "";
+    await editLines(app, a.path, (ls) => {
+      const has = (l) => l !== undefined && (a.raw ? l === a.raw : /^\s*[-*+]\s+\[.\]/.test(l) && l.endsWith(String(a.text)));
+      const hint = Number(a.line);
+      const k = has(ls[hint]) ? hint : ls.findIndex(has);
+      if (k < 0) return;
+      const it = parseItems(ls, k, k + 1)[0];
+      from = weekIds(it && it.fields.week)[0] || "";
+      if (!it || !it.task || it.status !== " " || !from || from === wid) return;
+      desc = it.desc;
+      let line = setField(ls[k], "from", addFrom(it.fields.from, from));
+      line = setField(line, "week", wid);
+      const sch = a.scheduled || (getDate(line, "scheduled") && weekId(getMoment()(getDate(line, "scheduled"), "YYYY-MM-DD")) === wid ? getDate(line, "scheduled") : null);
+      line = setDate(line, "scheduled", sch);
+      const us = findSection(ls, UNPLANNED_SEC);
+      if (us && k >= us.start && k < us.end) { // out of ## Unplanned: planned for its new week
+        const end = blockEnd(ls, it), block = dedent(ls.slice(k, end), it.ws).filter((l) => l.trim() !== "");
+        block[0] = line.replace(/^[ \t]+/, "");
+        if (!weekIds(it.fields.unplanned).length) block[0] = setField(block[0], "unplanned", from);
+        ls.splice(k, end - k);
+        insertIntoProjectSection(ls, PLANNED_SEC, block);
+      } else ls[k] = line;
+      ok = true;
+    });
+    if (!ok) throw new Error("that task changed since (or isn't planned for a week) — try again");
+    return `Moved to ${wid}${a.scheduled ? ` · ⏳ ${a.scheduled}` : ""}: ${desc} — it counts as carried over from ${from}`;
+  }
   throw new Error(`unknown action ${act}`);
 }
 
@@ -5178,7 +5426,7 @@ module.exports.core = { onMobile,
   setEventDone, eventKey, weekTracked, capacity, doneWithoutTime, withoutEstimate, EVENTS_SEC, PLANNING_PATH,
   CONFIG_PATH, VIEW_PATH, COMMANDS_FOLDER, DEFAULTS, MISS_REASONS,
   getConfig, loadAll, render, run, makeEnv, descAction, projectAction, addProjectTask, okrAction, parseOkr, parseSteps, okrMessages, normalizeOkrCheck, OKR_SEC, replaceDesc, moveGoal, loadDescStore, descHash, normalizeDescCheck, projectFolderText,
-  wordDiff, normalizeRefine, backlogTasks, startJob, jobText, Stopped, feedStream, answerText, llmStats, statsText, batchMessages, cancelTask, cancelLine, isCancelled, syncCalendar, syncSummary, gcalConnected, gcalLoadState, setClock, parseClockRange, slotOf, fmtClock, pullSlot, GCAL_STATE, GCAL_TOKEN, parseDur, fmtDur, timeOf, setTimes, addTime, cleanRecurrence, tSum, Cancelled, Handoff, inboxFree, normalizeRecord, parseReview, inboxJobs, REVIEW_PATH, REVIEW_SNAP, INBOX_TEMPLATE, normPriority, PROJECT_PRIOS, rollRoutines, routinePathTest, nextOccurrence, ruleOf, freqOf, classifyTasks, toggleDoneLine, AI_REQ, AI_RES, SHORTCUT_SEP, splitMeta, getDate, setDate, prioOf, setPrio, newTask, isMoved,
+  wordDiff, normalizeRefine, backlogTasks, startJob, jobText, Stopped, feedStream, answerText, llmStats, statsText, batchMessages, cancelTask, cancelLine, isCancelled, syncCalendar, syncSummary, gcalConnected, gcalLoadState, setClock, parseClockRange, slotOf, fmtClock, pullSlot, GCAL_STATE, GCAL_TOKEN, parseDur, fmtDur, timeOf, setTimes, addTime, cleanRecurrence, tSum, Cancelled, Handoff, inboxFree, normalizeRecord, parseReview, changeClassified, classifyChoices, feedbackAction, logFeedback, loadFeedback, feedbackMessages, normalizeFeedback, FEEDBACK_PATH, inboxCatalog, writeReview, inboxJobs, REVIEW_PATH, REVIEW_SNAP, INBOX_TEMPLATE, normPriority, PROJECT_PRIOS, rollRoutines, routinePathTest, nextOccurrence, ruleOf, freqOf, classifyTasks, toggleDoneLine, AI_REQ, AI_RES, SHORTCUT_SEP, splitMeta, getDate, setDate, prioOf, setPrio, newTask, isMoved,
   parseWeek, parseItems, parseFields, setField, setStatus, findSection, insertIntoSection, scoreGoal, inboxItems, backlogItems,
   normPriority, migratePriorities, weekId, weekStart, shiftWeek, weeksBetween, weekRange, weekNote, projectNote, routineNote, itemMessages, notesMessages, extractJson, stripThink,
 };

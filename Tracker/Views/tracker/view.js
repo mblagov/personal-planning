@@ -566,6 +566,30 @@ try {
       await draw();
     }));
 
+    // Classified inbox: ✎ change what an item is and where it goes (logged as a correction when applied)
+    root.querySelectorAll("button[data-cls]").forEach((b) => on(b, "click", async () => {
+      const ds = b.dataset, ch = core.classifyChoices(obsApp);
+      const isRef = ch.refs.some(([p]) => p === ds.to), isProj = ch.projects.some(([p]) => p === ds.to);
+      const v = await formDialog(`✎ ${ds.text}`, "What is it, and where does it go? Your change is logged when you apply, and the model learns from it.", [
+        { k: "kind", label: "It is", type: "select", value: ds.kind, options: [["task", "☐ Task — something to do"], ["idea", "💡 Idea — think about later"], ["reference", "📎 Reference — information to keep"], ["spending", "💶 Spending — money spent"]] },
+        { k: "project", label: "Project", type: "select", value: isProj ? ds.to : "", options: [["", "— none: ask when applying —"], ...ch.projects], when: { k: "kind", in: ["task", "idea"] } },
+        { k: "ref", label: "Reference note", type: "select", value: isRef ? ds.to : "", options: [["", "— none —"], ...ch.refs], when: { k: "kind", in: ["reference"] } },
+        { k: "newName", label: "…or a new note", sub: "name of a new reference note", placeholder: "Travel", when: { k: "kind", in: ["reference"] } },
+      ]);
+      if (!v) return;
+      try { notify(await core.changeClassified(env, ds.cls, Object.assign({ body: ds.body }, v))); }
+      catch (e) { console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
+      await draw();
+    }));
+    // Classified inbox: suggestions from your corrections
+    root.querySelectorAll("button[data-fb]").forEach((b) => on(b, "click", async () => {
+      root.querySelectorAll("button[data-fb]").forEach((x) => { x.disabled = true; });
+      if (b.dataset.fb === "analyze") b.textContent = "Reading your corrections…";
+      try { const msg = await core.feedbackAction(env, b.dataset.fb, b.dataset.i); if (msg) notify(msg); }
+      catch (e) { console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
+      await draw();
+    }));
+
     // Project page: tasks vs goals, duplicates (local model)
     root.querySelectorAll("button[data-ai]").forEach((b) => on(b, "click", async () => {
       root.querySelectorAll("button[data-ai]").forEach((x) => { x.disabled = true; });
@@ -613,6 +637,17 @@ try {
         const ok = await changeLine(row, async (line) => core.setClock(line, v));
         if (!ok) return;
         if (await core.gcalConnected(obsApp)) await calSync({ force: true });
+        await draw();
+      });
+      const nextweek = row.querySelector('[data-act="nextweek"]');
+      if (nextweek) on(nextweek, "click", async () => {
+        const wk = nextweek.dataset.week, mon = window.moment(wk, "GGGG-[W]WW").startOf("isoWeek"), iso = (x) => x.format("YYYY-MM-DD");
+        const title = (row.querySelector(".pt-task-text") || {}).textContent || "Task";
+        const v = await formDialog(`⏭ ${title}`, `Move it to next week (${wk}). It stays planned and counts as carried over from this week.`, [
+          { k: "scheduled", label: "⏳ Day next week", sub: "optional", type: "date", quick: [["None", ""], ...["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((n, i) => [n, iso(mon.clone().add(i, "day"))])] }], "Move");
+        if (!v) return;
+        try { notify(await core.planAction(env, "move", wk, { path: row.dataset.path, line: row.dataset.line, text: row.dataset.text, scheduled: v.scheduled })); }
+        catch (e) { console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
         await draw();
       });
       const unplan = row.querySelector('[data-act="unplan"]');
