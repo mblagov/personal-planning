@@ -422,7 +422,11 @@ const EVENTS_SEC = "Events"; // in week notes: calendar events ticked off on Hom
 function weekPath(cfg, id) { return `${cfg.weeks_folder}/${id}.md`; }
 function weekFiles(app, cfg) {
   const pre = cfg.weeks_folder + "/";
-  return app.vault.getMarkdownFiles().filter((f) => f.path.startsWith(pre) && app.metadataCache.getFileCache(f)?.frontmatter?.type === "week");
+  return app.vault.getMarkdownFiles().filter((f) => {
+    if (!f.path.startsWith(pre)) return false;
+    const c = app.metadataCache.getFileCache(f);
+    return c ? c.frontmatter?.type === "week" : WEEK_RE.test(f.basename); // not indexed yet: go by the name
+  });
 }
 
 function parseWeek(content) {
@@ -645,8 +649,27 @@ function routinePathTest(app) {
   return (path) => { const p = projectOfPath(ctx, path); return !!(p && p.routine); };
 }
 
+/** Obsidian re-indexes an edited note a moment after the write; until then getFileCache() returns null and the
+ *  note would drop out (a week note vanishing mid-review = "Cannot read properties of undefined"). Wait for it, up to ~2 s. */
+async function waitForCache(app, cfg) {
+  const roots = [cfg.weeks_folder + "/", ...cfg.project_roots.map((r) => r + "/")];
+  const watched = (f) => !cfg.project_roots.length || roots.some((r) => f.path.startsWith(r));
+  for (let i = 0; i < 40; i++) {
+    if (!app.vault.getMarkdownFiles().some((f) => watched(f) && !app.metadataCache.getFileCache(f))) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+/** Front matter read from the text itself (simple `key: value` lines) — for a note Obsidian hasn't indexed yet. */
+function fmFromText(text) {
+  const mm = String(text || "").match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const o = {};
+  if (mm) for (const l of mm[1].split(/\r?\n/)) { const kv = l.match(/^([\w-]+):\s*(.*?)\s*$/); if (kv) o[kv[1]] = kv[2].replace(/^["']|["']$/g, ""); }
+  return o;
+}
+
 async function loadAll(app) {
   const cfg = getConfig(app);
+  await waitForCache(app, cfg);
   const m = getMoment();
   const projects = listProjects(app, cfg);
   const byPath = new Map(projects.map((p) => [p.path, p]));
@@ -696,11 +719,12 @@ async function loadAll(app) {
   }
   const weeks = [], seen = new Set();
   for (const f of weekFiles(app, cfg)) {
-    const fm = app.metadataCache.getFileCache(f).frontmatter;
+    const text = await app.vault.cachedRead(f);
+    const fm = app.metadataCache.getFileCache(f)?.frontmatter || fmFromText(text);
     const id = String(fm.week || f.basename);
     if (!weekStart(id) || seen.has(id)) continue;
     seen.add(id);
-    const w = parseWeek(await app.vault.cachedRead(f));
+    const w = parseWeek(text);
     Object.assign(w, { id, path: f.path, file: f, status: String(fm.status || "planned").toLowerCase() });
     for (const g of w.goals) {
       g.projectPath = resolveProject(app, g.fields.project, f.path, projects);
@@ -1184,6 +1208,27 @@ function onMobile(app, obs) {
   }
   return typeof navigator !== "undefined" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || "");
 }
+/** A picker whose question is shown in full above the list, wrapped over as many lines as it needs
+ *  (Templater's suggester puts it in the one-line search box, where a long goal is cut off). Esc → null. */
+function askWithQuestion(app, obs, labels, values, question) {
+  return new Promise((resolve) => {
+    let picked = false;
+    class Ask extends obs.SuggestModal {
+      getSuggestions(q) { const s = q.trim().toLowerCase(); return labels.map((l, i) => ({ l: String(l), i })).filter((x) => !s || x.l.toLowerCase().includes(s)); }
+      renderSuggestion(x, el) { el.setText(x.l); el.style.whiteSpace = "normal"; }
+      onChooseSuggestion(x) { picked = true; resolve(values[x.i]); }
+      onClose() { setTimeout(() => { if (!picked) resolve(null); }, 0); } // Obsidian closes before it reports the choice
+    }
+    const m = new Ask(app);
+    m.setPlaceholder("Type to filter · Esc");
+    const head = document.createElement("div");
+    head.className = "pt-ask-question";
+    head.textContent = question;
+    Object.assign(head.style, { padding: "12px 16px 8px", fontWeight: "600", lineHeight: "1.4", whiteSpace: "pre-wrap", overflowWrap: "anywhere", borderBottom: "1px solid var(--background-modifier-border)" });
+    m.modalEl.prepend(head);
+    m.open();
+  });
+}
 function makeEnv(app, tp) {
   let obs = tp.obsidian || null;
   if (!obs) { try { obs = typeof require === "function" ? require("obsidian") : null; } catch (e) { /* not available */ } }
@@ -1193,7 +1238,9 @@ function makeEnv(app, tp) {
     isMobile,
     moment: getMoment(),
     prompt: (q, def = "", multi = false) => tp.system.prompt(q, def, false, multi),
-    suggest: (labels, values, placeholder = "") => tp.system.suggester(labels, values, false, placeholder),
+    suggest: (labels, values, placeholder = "") => placeholder && obs && obs.SuggestModal && typeof document !== "undefined"
+      ? askWithQuestion(app, obs, labels, values, placeholder)
+      : tp.system.suggester(labels, values, false, placeholder),
     notice: (msg, ms = 6000) => { try { new obs.Notice(msg, ms); } catch (e) { console.log("[tracker]", msg); } },
     request: async (opts) => {
       if (obs && obs.requestUrl) { const r = await obs.requestUrl({ ...opts, throw: false }); return { status: r.status, text: r.text }; }
@@ -3459,7 +3506,8 @@ async function cmdReview(env, forcedId, { thenPlan = true } = {}) {
     const k = `g${gi}`, outcome = ans[`${k}.outcome`];
     if (!outcome) continue;
     d = await loadAll(app);
-    const g = d.weekMap.get(id).goals[gi];
+    const g = d.weekMap.get(id)?.goals[gi];
+    if (!g) throw new Error(`goal ${gi + 1} of ${id} not found in ${wp} — was the week note changed during the review? Run the review again.`);
     const openHere = g.here.filter(isOpen);
     const result = outcome === "ok" ? 100 : outcome === "miss" ? 0 : ans[`${k}.pct`];
     let miss = outcome === "ok" ? null : ans[`${k}.miss`];
