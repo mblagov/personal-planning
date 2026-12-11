@@ -616,13 +616,14 @@ function loadRoutines(d, linesByPath) {
       if (!rule) continue;
       const key = `${p.path}|${it.desc.toLowerCase()}`;
       let r = byKey.get(key);
-      if (!r) { r = { key, name: it.desc, project: p, rule, freq: freqOf(rule), weeks: new Map(), next: null }; byKey.set(key, r); routines.push(r); }
+      if (!r) { r = { key, name: it.desc, project: p, rule, freq: freqOf(rule), weeks: new Map(), next: null, occ: [] }; byKey.set(key, r); routines.push(r); }
       const ref = refDate(it.raw);
       if (isOpen(it)) { r.rule = rule; r.freq = freqOf(rule); if (ref && (!r.next || ref < r.next)) r.next = ref; }
       if (!ref) continue;
       let state = isDone(it) ? "done" : it.status === "-" ? (/\[missed::/i.test(it.raw) ? "missed" : "skipped") : ref < today ? "missed" : "upcoming";
       if (state === "missed" && isOpen(it) && p.status !== "active") state = "skipped"; // paused project: not held against you
       const wid = weekId(m(ref, "YYYY-MM-DD"));
+      r.occ.push({ date: ref, wid, state, open: isOpen(it), path: p.path, raw: it.raw, line: it.line });
       const tm = state === "done" ? timeOf(it.raw) : null;
       for (const map of [r.weeks, weeks]) {
         if (!map.has(wid)) map.set(wid, R0());
@@ -3804,6 +3805,8 @@ function renderTaskWidgets(d, tasks) {
       const multi = new Set(c.routines.map((t) => t.project.path)).size > 1;
       h += `<div class="pt-sub">Routines today${c.routines.length ? ` <span class="pt-count">${c.routines.length}</span>` : ""} <span class="pt-muted">· this week ${rw && rw.done + rw.missed ? `${rw.done}/${rw.done + rw.missed} · ${rp}%` : "–"}${avg !== null ? ` · 4-wk avg ${avg}%` : ""}${rw && rw.mins ? ` · ⏱ ${fmtDur(rw.mins)}` : ""}</span></div>`;
       h += c.routines.length ? `<div class="pt-routines">${c.routines.map((t) => taskRow(d, t, { showProject: multi })).join("")}</div>` : `<div class="pt-empty">No routines left for today.</div>`;
+      const grid = routineGrid(d, d.curId);
+      if (grid) h += `<details class="pt-rweek"><summary class="pt-muted">🔁 The whole week — mark routines done / not done</summary>${grid}</details>`;
     }
     // tasks for this week without a day: after today and its routines, so they can be picked up any time
     if (c.anytime.length) h += `<div class="pt-sub">Any day this week <span class="pt-count">${c.anytime.length}</span> <span class="pt-muted">· no day set — do them when you have time</span></div>${c.anytime.map((t) => taskRow(d, t)).join("")}`;
@@ -4433,7 +4436,76 @@ function routineWeekCard(d, wid) {
     h += `<tr><td>${link(r.project.path, r.name)}${multi ? ` <span class="pt-muted">${esc(r.project.scope || r.project.name)}</span>` : ""}</td><td class="pt-muted">${esc(r.rule)}</td>`
       + `<td class="pt-num">${x.done}</td><td class="pt-num${x.missed ? " pt-late" : ""}">${x.missed}</td><td class="pt-num">${x.upcoming}</td><td class="pt-num" title="${esc(pctTitle(x))}">${pctCell(x)}</td><td class="pt-num" title="${esc(rTimeTitle(x))}">${rTime(x)}</td></tr>`;
   }
-  return h + `</tbody></table></div>`;
+  h += `</tbody></table>`;
+  const grid = routineGrid(d, wid);
+  if (grid) h += `<details class="pt-rweek" open><summary class="pt-sub">Day by day — mark done / not done</summary>${grid}</details>`;
+  return h + `</div>`;
+}
+/** The week's routines day by day (Mon–Sun): one button per occurrence; a click switches done ↔ not done. */
+function routineGrid(d, wid) {
+  const rows = d.routines.filter((r) => r.project.status === "active" || r.weeks.has(wid)).filter((r) => r.occ.some((o) => o.wid === wid));
+  if (!rows.length) return "";
+  const start = weekStart(wid).format("YYYY-MM-DD"), today = d.today.format("YYYY-MM-DD");
+  const days = [0, 1, 2, 3, 4, 5, 6].map((i) => isoAdd(start, i));
+  const multi = new Set(rows.map((r) => r.project.path)).size > 1;
+  const ICON = { done: "✅", missed: "✗", skipped: "–", upcoming: "○" };
+  const cell = (o) => {
+    const late = o.open && o.date < today, now = o.open && o.date === today;
+    const icon = o.open ? (late || now ? "☐" : ICON.upcoming) : ICON[o.state];
+    if (o.state === "skipped" && !o.open) return `<span class="pt-rcell pt-r-skipped" title="skipped (not counted)">–</span>`;
+    const to = o.state === "done" ? (o.date < today ? "missed" : "open") : "done";
+    const what = o.state === "done" ? "done" : o.open ? (late ? "not ticked off yet" : now ? "today" : "to come") : "missed";
+    const tip = `${o.date} · ${what} — click: ${to === "done" ? "mark done" : to === "missed" ? "mark not done (missed)" : "mark not done"}`;
+    return `<button class="pt-rcell pt-r-${o.open ? (late ? "late" : now ? "now" : "upcoming") : o.state}" data-rocc="${to}" data-path="${esc(o.path)}" data-line="${o.line}" data-raw="${esc(o.raw)}" title="${esc(tip)}">${icon}</button>`;
+  };
+  let h = `<div class="pt-heat-wrap"><table class="pt-table pt-rgrid"><thead><tr><th>Routine</th>${days.map((x) => `<th class="pt-num${x === today ? " pt-rtoday" : ""}">${["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][isoDow(x) - 1]}<br><span class="pt-muted">${x.slice(8)}</span></th>`).join("")}<th class="pt-num">%</th></tr></thead><tbody>`;
+  for (const r of rows) {
+    const x = r.weeks.get(wid);
+    h += `<tr><td>${esc(r.name)}${multi ? ` <span class="pt-muted">${esc(r.project.scope || r.project.name)}</span>` : ""}</td>`
+      + days.map((day) => `<td class="pt-num${day === today ? " pt-rtoday" : ""}">${r.occ.filter((o) => o.date === day).map(cell).join("")}</td>`).join("")
+      + `<td class="pt-num" title="${esc(pctTitle(x))}">${pctCell(x)}</td></tr>`;
+  }
+  return h + `</tbody></table></div><div class="pt-muted pt-small">✅ done · ✗ missed · ☐ to tick off · ○ to come — click a day to switch it between done and not done.</div>`;
+}
+/** Switch one routine occurrence: to "done", "missed" (not done, a past day) or "open" (not done, today or later).
+ *  Ticking off the open (live) occurrence creates the next one, like the Tasks plugin; un-ticking it again removes
+ *  that next one if it is still untouched. ✅ / ❌ dates are the occurrence's own day, not the day you fix it. */
+async function routineAction(env, { path, raw, line, to }) {
+  const { app } = env, today = env.moment().format("YYYY-MM-DD");
+  if (!["done", "missed", "open"].includes(to)) throw new Error(`unknown change “${to}”`);
+  let msg = "";
+  await editLines(app, path, (ls) => {
+    const k = locateRaw(ls, raw, Number(line));
+    if (k < 0) throw new Error("that routine line has changed — refresh and try again");
+    const it = parseItems(ls, k, k + 1)[0], ws = it.ws, base = ls[k].replace(/^[ \t]+/, "");
+    const rule = ruleOf(base), ref = refDate(base);
+    if (!rule || !ref) throw new Error("not a routine occurrence (needs 🔁 and a date)");
+    const sameRoutine = (t) => t.task && !t.parent && t.desc.toLowerCase() === it.desc.toLowerCase();
+    const nextLine = () => { // the following occurrence, unless one is already open
+      if (parseItems(ls).some((t) => t.line !== k && sameRoutine(t) && isOpen(t))) return null;
+      const n = /\bwhen done\s*$/i.test(rule) ? nextOccurrence(rule.replace(/\s+when done\s*$/i, ""), ref) : nextOccurrence(rule, ref);
+      return n ? ws + shiftOccurrence(base, isoDiff(ref, n), today) : null;
+    };
+    const clean = (l) => setDate(setDate(setField(l, "missed", null), "cancelled", null), "done", null);
+    if (to === "done") {
+      const done = ws + setDate(setStatus(clean(base), "x"), "done", ref <= today ? ref : today);
+      const nx = isOpen(it) ? nextLine() : null;
+      ls.splice(k, 1, ...(nx ? [nx, done] : [done]));
+      msg = `✅ ${it.desc} · ${ref}`;
+    } else if (to === "missed") {
+      if (ref >= today) throw new Error("today and later days can't be missed yet — they're just not done");
+      const nx = isOpen(it) ? nextLine() : null;
+      ls.splice(k, 1, ...(nx ? [nx] : []), ws + markMissed(clean(base), isoAdd(ref, 1)));
+      msg = `✗ ${it.desc} · ${ref} marked missed`;
+    } else {
+      ls[k] = ws + setStatus(clean(base), " ");
+      const n = nextOccurrence(rule.replace(/\s+when done\s*$/i, ""), ref);
+      const later = parseItems(ls).find((t) => t.line !== k && sameRoutine(t) && isOpen(t) && n && refDate(t.raw) === n);
+      if (later) ls.splice(later.line, blockEnd(ls, later) - later.line);
+      msg = `☐ ${it.desc} · ${ref} is open again`;
+    }
+  });
+  return msg;
 }
 /** Analytics: routine completion per week (integral), the separate routine average, and per-routine rates. */
 function routineAnalytics(d, ids, routines = d.routines, title = "Routines") {
@@ -5473,7 +5545,7 @@ module.exports.core = { onMobile,
   renderPlanning, planRows, planMessages, normalizePlanCheck, planCheckAction, goalAction, planAction, goalLineWithText, projectChoices,
   setEventDone, eventKey, weekTracked, capacity, doneWithoutTime, withoutEstimate, EVENTS_SEC, PLANNING_PATH,
   CONFIG_PATH, VIEW_PATH, COMMANDS_FOLDER, DEFAULTS, MISS_REASONS,
-  getConfig, loadAll, render, run, makeEnv, descAction, projectAction, addProjectTask, okrAction, parseOkr, parseSteps, okrMessages, normalizeOkrCheck, OKR_SEC, replaceDesc, moveGoal, loadDescStore, descHash, normalizeDescCheck, projectFolderText,
+  getConfig, loadAll, render, run, makeEnv, routineAction, descAction, projectAction, addProjectTask, okrAction, parseOkr, parseSteps, okrMessages, normalizeOkrCheck, OKR_SEC, replaceDesc, moveGoal, loadDescStore, descHash, normalizeDescCheck, projectFolderText,
   wordDiff, normalizeRefine, backlogTasks, startJob, jobText, Stopped, feedStream, answerText, llmStats, statsText, batchMessages, cancelTask, cancelLine, isCancelled, syncCalendar, syncSummary, gcalConnected, gcalLoadState, setClock, parseClockRange, slotOf, fmtClock, pullSlot, GCAL_STATE, GCAL_TOKEN, parseDur, fmtDur, timeOf, setTimes, addTime, cleanRecurrence, tSum, Cancelled, Handoff, inboxFree, normalizeRecord, parseReview, changeClassified, classifyChoices, feedbackAction, logFeedback, loadFeedback, feedbackMessages, normalizeFeedback, FEEDBACK_PATH, inboxCatalog, writeReview, inboxJobs, REVIEW_PATH, REVIEW_SNAP, INBOX_TEMPLATE, normPriority, PROJECT_PRIOS, rollRoutines, routinePathTest, nextOccurrence, ruleOf, freqOf, classifyTasks, toggleDoneLine, AI_REQ, AI_RES, SHORTCUT_SEP, splitMeta, getDate, setDate, prioOf, setPrio, newTask, isMoved,
   parseWeek, parseItems, parseFields, setField, setStatus, findSection, insertIntoSection, scoreGoal, inboxItems, backlogItems,
   normPriority, migratePriorities, weekId, weekStart, shiftWeek, weeksBetween, weekRange, weekNote, projectNote, routineNote, itemMessages, notesMessages, extractJson, stripThink,

@@ -581,6 +581,14 @@ try {
       catch (e) { console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
       await draw();
     }));
+    // Routines, day by day: switch one occurrence between done and not done
+    root.querySelectorAll("button[data-rocc]").forEach((b) => on(b, "click", async () => {
+      b.disabled = true;
+      const ds = b.dataset;
+      try { notify(await core.routineAction(env, { path: ds.path, raw: ds.raw, line: ds.line, to: ds.rocc })); }
+      catch (e) { console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
+      await draw();
+    }));
     // Classified inbox: suggestions from your corrections
     root.querySelectorAll("button[data-fb]").forEach((b) => on(b, "click", async () => {
       root.querySelectorAll("button[data-fb]").forEach((x) => { x.disabled = true; });

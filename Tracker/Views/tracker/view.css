@@ -268,3 +268,15 @@
 .pt-plan-backlog .pt-ai-row { border-top: none; padding: 2px 0; }
 .pt-est-check { margin-top: 8px; }
 .pt-time-modal select { width: 100%; }
+
+/* routines, day by day */
+.pt-rgrid td, .pt-rgrid th { padding: 3px 4px; }
+.pt-rgrid th.pt-rtoday, .pt-rgrid td.pt-rtoday { background: var(--background-modifier-hover); }
+.pt-rcell { min-width: 30px; padding: 1px 4px; margin: 1px; font-size: var(--font-ui-small); box-shadow: none; }
+.pt-rcell.pt-r-done { color: var(--color-green); }
+.pt-rcell.pt-r-missed { color: var(--color-red); }
+.pt-rcell.pt-r-late { color: var(--color-orange); }
+.pt-rcell.pt-r-upcoming, .pt-rcell.pt-r-skipped { color: var(--text-faint); }
+.pt-rweek { margin-top: 8px; }
+.pt-rweek > summary { cursor: pointer; }
+.pt-small { font-size: var(--font-ui-smaller); margin-top: 4px; }

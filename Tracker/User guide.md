@@ -419,6 +419,7 @@ A **routine project** (`kind: routine`) holds recurring tasks for one area of yo
 - **Score**: done ÷ (done + missed), per week, for all routines and per routine. It's kept apart from the goal average. You see it on Home, the week note, the routine project's page and Analytics.
 - **Time**: an estimate on a routine counts for each done occurrence, unless you log the real time. Analytics shows time per area.
 - **On Home**: routines without a deadline or ⏫ are listed in *Routines today*, after project work. With a 📅 or ⏫ they rank with project tasks.
+- **The whole week, day by day**: the week note's *🔁 Routines* card has a Mon–Sun grid, one row per routine. Home has the same grid, folded, under *Routines today*. Each day with an occurrence is a button: ✅ done, ✗ missed, ☐ still to tick off, ○ to come. Click one to switch it between done and not done. A past day that isn't done counts as missed. Today and later days simply go back to open. Ticking off the open occurrence creates the next one, as the Tasks plugin does. Un-ticking it removes that next one again if you haven't touched it yet. The ✅ / ❌ date is the occurrence's own day, so catching up on Sunday still counts Monday as Monday.
 
 ---
 
