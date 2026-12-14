@@ -3713,6 +3713,7 @@ function taskRow(d, t, { showProject = true, done = false, keep = false, unplan 
     const bits = [tm.active ? `⏱ ${fmtDur(tm.active)}` : "", tm.est ? `${tm.active ? "/ " : ""}≈ ${fmtDur(tm.est)}` : "", tm.passive ? `⌛ ${fmtDur(tm.passive)}` : ""].filter(Boolean);
     chips.push(`<span class="pt-chip pt-chip-time${over ? " pt-chip-late" : ""}" title="${esc(timeText(tm))}">${esc(bits.join(" "))}</span>`);
   }
+  if (unplan === null && !t.recurring) unplan = weekIds(parseFields(t.text).week)[0] || null; // ↩ wherever a task is planned for a week
   const proj = showProject ? (t.project ? link(t.project.path, t.group, "pt-task-proj") : `<span class="pt-task-proj">${esc(t.group)}</span>`) : "";
   return `<div class="pt-task${t.overdue ? " is-overdue" : ""}${done ? " is-done" : ""}" data-path="${esc(t.path)}" data-line="${t.line}" data-text="${esc(t.text)}"${done || keep ? ' data-keep="1"' : ""}${tm.est ? ` data-est="${tm.est}"` : ""}${tm.active ? ` data-active="${tm.active}"` : ""}${t.recurring ? ' data-recurring="1"' : ""}>
     <input type="checkbox" class="task-list-item-checkbox pt-task-check" aria-label="Done"${done ? " checked" : ""}>
@@ -3721,7 +3722,7 @@ function taskRow(d, t, { showProject = true, done = false, keep = false, unplan 
     <button class="pt-task-btn clickable-icon" data-act="time" title="Estimate and time spent" aria-label="Time">⏱</button>
     <button class="pt-task-btn clickable-icon" data-act="edit" title="Edit dates and priority" aria-label="Edit">✎</button>
     ${!done && !t.recurring && weekIds(parseFields(t.text).week)[0] === d.curId ? `<button class="pt-task-btn clickable-icon" data-act="nextweek" data-week="${esc(shiftWeek(d.curId, 1))}" title="Not this week — move to next week" aria-label="Move to next week">⏭</button>` : ""}
-    ${unplan && !done ? `<button class="pt-task-btn clickable-icon" data-act="unplan" data-week="${esc(unplan)}" title="Not this week — back to the project's backlog" aria-label="Back to backlog">↩</button>` : ""}
+    ${unplan && !done ? `<button class="pt-task-btn clickable-icon" data-act="unplan" data-week="${esc(unplan)}" title="Postpone — back to the project's backlog" aria-label="Back to backlog">↩</button>` : ""}
     ${done ? "" : `<button class="pt-task-btn clickable-icon" data-act="cancel" title="Cancel — not done, left out of the scores" aria-label="Cancel task">✖</button>`}
     <button class="pt-task-btn clickable-icon" data-act="open" title="Open the note" aria-label="Open">↗</button>
   </div>`;
@@ -4703,12 +4704,16 @@ async function planAction(env, act, wid, a = {}) {
       const end = blockEnd(ls, it);
       const block = dedent(ls.slice(k, end), it.ws).filter((l) => l.trim() !== "");
       block[0] = setDate(setField(block[0], "week", null), "scheduled", null);
+      // postponed once the week has started: it was planned → stays counted for that week as planned, not done
+      if (wid <= weekId(getMoment()())) block[0] = setField(block[0], "from", addFrom(it.fields.from, wid));
+      const why = oneLine(a.reason || "");
+      if (why) block.splice(1, 0, `    - postponed ${getMoment()().format("YYYY-MM-DD")} (${wid}): ${why}`);
       ls.splice(k, end - k);
       insertIntoProjectSection(ls, "Backlog", block);
       ok = true;
     });
     if (!ok) throw new Error("that task changed since — try again");
-    return `Back to the backlog: ${desc}`;
+    return `Back to the backlog: ${desc}${wid <= weekId(getMoment()()) ? ` — counts as planned, not done, in ${wid}` : ""}`;
   }
   if (act === "move") { // reschedule a planned task to week `wid` (e.g. next week); history kept in [from:: …] like a carry-over
     if (a.scheduled && !isIso(a.scheduled)) throw new Error("the day must be a date like 2026-12-14");

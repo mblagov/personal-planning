@@ -660,7 +660,11 @@ try {
       });
       const unplan = row.querySelector('[data-act="unplan"]');
       if (unplan) on(unplan, "click", async () => {
-        try { notify(await core.planAction(env, "unplan", unplan.dataset.week, { path: row.dataset.path, line: row.dataset.line, text: row.dataset.text })); }
+        const title = (row.querySelector(".pt-task-text") || {}).textContent || "Task";
+        const v = await formDialog(`↩ ${title}`, `Postpone it: back to the project's backlog, out of ${unplan.dataset.week}. Plan it again from the backlog when its time comes.`, [
+          { k: "reason", label: "Why postponed", sub: "optional — kept as a note under the task", type: "text" }], "Back to backlog");
+        if (!v) return;
+        try { notify(await core.planAction(env, "unplan", unplan.dataset.week, { path: row.dataset.path, line: row.dataset.line, text: row.dataset.text, reason: v.reason })); }
         catch (e) { console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
         await draw();
       });

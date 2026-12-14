@@ -148,4 +148,21 @@ suite("planning", async ({ core, check, fresh }) => {
   check("capacity from earlier weeks", cap && cap.avg > 0 && cap.weeks >= 1, JSON.stringify(cap));
   h = await core.render(app, "week", W46, {});
   check("week note: Tracked kpi", /⏱ Tracked/.test(h), "");
+  { // ↩ postpone a task of this week (already started): to the backlog, still counted in W46 as planned, not done, reason kept
+    const f4 = fresh(), app4 = makeApp(f4), env4 = makeEnv(app4);
+    const wk = await core.render(app4, "week", "Tracker/Weeks/2026-W46.md", {});
+    const row = wk.split(' data-path=').find((r) => r.includes("Book the haul-out slot")) || "";
+    check("↩ on the week note for a task planned this week", /data-act="unplan" data-week="2026-W46"/.test(row), row.slice(0, 300));
+    let d4 = await core.loadAll(app4);
+    const before = d4.weekMap.get("2026-W46").goals.find((g) => g.projectPath === S);
+    const t4 = before.here.find((t) => t.desc.startsWith("Book the haul-out"));
+    const m4 = await core.planAction(env4, "unplan", "2026-W46", { path: t4.path, line: t4.line, text: t4.body, reason: "yard closed until spring" });
+    const bl4 = (f4[S].split("## Backlog\n")[1] || "").split(/\n## /)[0];
+    check("postponed → Backlog, week and ⏳ removed, [from:: 2026-W46]", /- \[ \] Book the haul-out slot \[from:: 2026-W46\]$/m.test(bl4), bl4);
+    check("reason kept as a note under it", /Book the haul-out slot.*\n\s+- postponed 2026-11-11 \(2026-W46\): yard closed until spring/.test(bl4), bl4);
+    check("message says it still counts", /counts as planned, not done, in 2026-W46/.test(m4), m4);
+    d4 = await core.loadAll(app4);
+    const after = d4.weekMap.get("2026-W46").goals.find((g) => g.projectPath === S);
+    check("W46 still counts it as planned (not done)", after.counted.length === before.counted.length && after.doneCount === before.doneCount && after.carriedOut.some((t) => t.desc.startsWith("Book the haul-out")), `${before.counted.length} → ${after.counted.length}`);
+  }
 });

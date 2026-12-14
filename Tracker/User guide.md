@@ -261,7 +261,7 @@ These appear on tasks on Home, week notes, project pages and Planning:
 | ⏱ | Estimate and time spent (see [Time](#8-time-estimates-and-capacity)) |
 | ✎ | The Tasks plugin's edit form: dates, priority, recurrence |
 | ⏭ | Not this week: move it to **next week**, with an optional day (Mon–Sat). It stays planned and counts as carried over (`[from:: …]`). An unplanned task moves into `## Planned`. |
-| ↩ | Back to the project's backlog (in Planning) |
+| ↩ | **Postpone**: back to the project's `## Backlog`, with an optional reason (kept as a note under the task). It's on every open task planned for a week: Home, the week note, Planning, the project page. Plan it again from the backlog when its time comes. |
 | ✖ | **Cancel** it, with an optional reason. It moves to `## Done` as `[-]`, and a repeating task gets its next occurrence. |
 | ↗ | Open the note at that task |
 
@@ -273,7 +273,8 @@ Each calendar event on Home has a checkbox. Ticking it writes a done line in the
 |---|---|---|
 | tick it | `[x]` with ✅ | done |
 | ⏭ move it to next week | `[week::]` = next week, `[from::]` = this week | planned, not done |
-| ↩ return it to the backlog | to `## Backlog`, week removed | no longer planned |
+| ↩ postpone it to the backlog | to `## Backlog`, week and ⏳ removed, `[from::]` = this week | planned, not done |
+| ↩ return a task of a week that hasn't started | to `## Backlog`, week removed | no longer planned (you just changed the plan) |
 | ✖ cancel it | `[-]` in `## Done` | neither (left out of progress; counted as cancelled) |
 
 ---
