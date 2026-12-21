@@ -1292,6 +1292,7 @@ function makeEnv(app, tp) {
     moment: getMoment(),
     prompt: (q, def = "", multi = false) => tp.system.prompt(q, def, false, multi),
     taskCheck: obs && obs.Modal && typeof document !== "undefined" ? (grp, choices, o) => reviewTaskModal(app, obs, grp, choices, o) : null,
+    classifyForm: obs && obs.Modal && typeof document !== "undefined" ? (data) => classifyModal(app, obs, data) : null,
     suggest: (labels, values, placeholder = "") => placeholder && obs && obs.SuggestModal && typeof document !== "undefined"
       ? askWithQuestion(app, obs, labels, values, placeholder)
       : tp.system.suggester(labels, values, false, placeholder),
@@ -1803,7 +1804,7 @@ classified: ${stamp}
 ${REVIEW_BLOCK}
 
 > [!info] Check before applying — your inbox isn't changed until you press Apply
-> Every line says where it goes in \`[to:: …]\`. Change it to any project or reference note (e.g. \`[to:: [[Travel]]]\`; a name that doesn't exist yet becomes a new note in \`${cfg.reference_folder}\`), move a line to another section to change what it is, edit the text, or delete lines you don't want. \`[check:: unsure]\` = the model wasn't sure. Lines with \`[to:: none]\` are asked about when you apply. Add \`[week:: ${weekId(getMoment()())}]\` to a task to plan it for that week.
+> Every line says where it goes in \`[to:: …]\`. Change it to any project or reference note (e.g. \`[to:: [[Travel]]]\`; a name that doesn't exist yet becomes a new note in \`${cfg.reference_folder}\`), move a line to another section to change what it is, edit the text, or delete lines you don't want. \`[check:: unsure]\` = the model wasn't sure. Apply also shows a form with every item, where you can change its project or reference note from a dropdown; lines with \`[to:: none]\` are asked about after it. Add \`[week:: ${weekId(getMoment()())}]\` to a task to plan it for that week.
 `;
   for (const k of KINDS) {
     const rs = records.filter((r) => r.kind === k);
@@ -1987,11 +1988,11 @@ function filedLines(cfg, rec, dest, today) {
 }
 
 /** Ask where the records without a destination go. Every menu has ← Back; nothing is written until the end. Esc cancels. */
-async function askDestinations(env, cfg, pending, projects, refs) {
+async function askDestinations(env, cfg, pending, projects, refs, all = pending) {
   const live = projects.filter((p) => !p.routine && liveStatus(p)).sort((a, b) => projPrioRank(a) - projPrioRank(b) || a.name.localeCompare(b.name));
   const BACK = "__back";
   const newProjects = [];
-  for (const r of pending) if (r.dest && r.dest.type === "newproject" && !newProjects.some((x) => x.dest === r.dest)) newProjects.push({ name: r.dest.name, isNew: true, dest: r.dest });
+  for (const r of all) if (r.dest && r.dest.type === "newproject" && !newProjects.some((x) => x.dest === r.dest)) newProjects.push({ name: r.dest.name, isNew: true, dest: r.dest });
   let i = 0;
   while (i < pending.length) {
     const r = pending[i];
@@ -2044,6 +2045,112 @@ async function askDestinations(env, cfg, pending, projects, refs) {
     }
     i++;
   }
+}
+
+/* ---- Apply inbox: one form with every item, to change what it is and where it goes before anything is filed.
+ * Each row has a kind (task / idea / reference) and a destination (a project, a reference note, choose later,
+ * leave in the inbox, delete). Spendings aren't listed: they always go to the finance note. */
+const FORM_KINDS = ["task", "idea", "reference"];
+const destKey = (d) => (!d ? "ask" : d.type === "project" ? `p:${d.path}` : d.type === "note" ? `r:${d.path}` : d.type === "newproject" ? `np:${d.path}` : d.type === "newref" ? `nr:${d.path}` : d.type);
+/** The form's rows and options. → {rows: [{i, kind, text, value, note}], options: [{value, label, group, dest}], spendings} */
+function classifyFormData(recs, projects, refs) {
+  const options = [], seen = new Set();
+  const add = (group, label, dest, value = destKey(dest)) => { if (seen.has(value)) return; seen.add(value); options.push({ value, label, group, dest }); };
+  const live = projects.filter((p) => !p.routine && liveStatus(p)).sort((a, b) => projPrioRank(a) - projPrioRank(b) || a.name.localeCompare(b.name));
+  for (const r of recs) if (r.dest && r.dest.type === "newproject") add("project", `${r.dest.name} (new project)`, r.dest);
+  for (const p of live) add("project", `${p.name}${p.status !== "active" ? ` · ${p.status}` : ""}`, { type: "project", path: p.path, name: p.name });
+  // a project that isn't live but is where the model put something: keep it choosable
+  for (const r of recs) if (r.dest && r.dest.type === "project") add("project", `${r.dest.name}`, r.dest);
+  for (const r of recs) if (r.dest && r.dest.type === "newref") add("ref", `${r.dest.name} (new note)`, r.dest);
+  for (const x of refs) add("ref", x.name, { type: "note", path: x.path, name: x.name });
+  for (const r of recs) if (r.dest && r.dest.type === "note") add("ref", r.dest.name, r.dest);
+  add("other", "❓ Choose later — asked next (＋ new project or note)", null, "ask");
+  add("other", "⏸ Leave in the inbox", { type: "leave" });
+  add("other", "🗑 Delete", { type: "delete" });
+  const rows = [];
+  recs.forEach((r, i) => {
+    if (r.kind === "spending") return;
+    const note = r.fields.check ? "the model wasn't sure" : !r.dest && r.wanted ? `“${r.wanted}” isn't a project yet — choose later to create it` : !r.dest ? "no destination yet" : "";
+    rows.push({ i, kind: r.kind, text: stripFields(splitMeta(cleanRec(r.body)).head), value: destKey(r.dest), note });
+  });
+  return { rows, options, spendings: recs.filter((r) => r.kind === "spending").length };
+}
+/** A project goes with a task or an idea, a reference note with a reference: the destination wins. */
+function fitKind(kind, group) {
+  if (group === "project" && kind === "reference") return "idea";
+  if (group === "ref" && kind !== "reference") return "reference";
+  return kind;
+}
+/** Put the form's answers back on the records. answers = [{i, kind, value}] */
+function applyClassifyForm(recs, data, answers) {
+  const byValue = new Map(data.options.map((o) => [o.value, o]));
+  for (const a of answers || []) {
+    const r = recs[a.i], o = byValue.get(a.value);
+    if (!r || !o || r.kind === "spending") continue;
+    r.kind = fitKind(FORM_KINDS.includes(a.kind) ? a.kind : r.kind, o.group);
+    r.dest = !o.dest ? null : o.dest.type === "newproject" ? o.dest : Object.assign({}, o.dest); // one shared object per new project
+  }
+}
+/** The form as a modal. → [{i, kind, value}] · "cancel" · null (Esc / closed). */
+function classifyModal(app, obs, data) {
+  return new Promise((resolve) => {
+    let result = null;
+    const cur = data.rows.map((r) => ({ i: r.i, kind: r.kind, value: r.value }));
+    const m = new obs.Modal(app);
+    m.modalEl.style.width = "min(760px, 96vw)";
+    m.titleEl.setText("Where each item goes");
+    const el = m.contentEl, mk = (tag, css, text) => { const x = document.createElement(tag); if (css) x.style.cssText = css; if (text !== undefined) x.textContent = text; return x; };
+    const ICON = { task: "☐ task", idea: "💡 idea", reference: "📎 reference" };
+    const groupOf = new Map(data.options.map((o) => [o.value, o.group]));
+    el.appendChild(mk("div", "color:var(--text-muted);margin-bottom:6px;white-space:normal", `Change any project or reference note, or what an item is. Nothing is filed until you confirm on the next step.${data.spendings ? ` ${data.spendings} spending(s) go to your finance note.` : ""}`));
+    const filter = mk("input", "width:100%;margin-bottom:6px");
+    filter.type = "search"; filter.placeholder = "Filter items…";
+    el.appendChild(filter);
+    const list = mk("div", "max-height:60vh;overflow-y:auto");
+    el.appendChild(list);
+    const rowsEl = [];
+    data.rows.forEach((row, k) => {
+      const c = cur[k];
+      const box = mk("div", "padding:6px 0;border-bottom:1px solid var(--background-modifier-border)");
+      const head = mk("div", "white-space:normal;margin-bottom:4px", row.text);
+      if (row.note) head.appendChild(mk("span", "color:var(--text-warning);margin-left:6px;font-size:var(--font-ui-small)", `· ${row.note}`));
+      box.appendChild(head);
+      const bar = mk("div", "display:flex;flex-wrap:wrap;gap:6px");
+      const kind = mk("select", "flex:0 0 auto"); kind.className = "dropdown";
+      for (const kk of FORM_KINDS) { const o = mk("option", "", ICON[kk]); o.value = kk; kind.appendChild(o); }
+      kind.value = c.kind;
+      const dest = mk("select", "flex:1 1 260px;min-width:0"); dest.className = "dropdown";
+      for (const [g, label] of [["project", "Projects"], ["ref", "Reference notes"], ["other", "Other"]]) {
+        const os = data.options.filter((o) => o.group === g);
+        if (!os.length) continue;
+        const og = mk("optgroup"); og.label = label;
+        for (const o of os) { const x = mk("option", "", o.label); x.value = o.value; og.appendChild(x); }
+        dest.appendChild(og);
+      }
+      dest.value = c.value;
+      kind.addEventListener("change", () => { c.kind = kind.value; });
+      dest.addEventListener("change", () => { c.value = dest.value; c.kind = fitKind(c.kind, groupOf.get(c.value)); kind.value = c.kind; });
+      bar.appendChild(kind); bar.appendChild(dest); box.appendChild(bar);
+      list.appendChild(box); rowsEl.push([box, row.text.toLowerCase()]);
+    });
+    filter.addEventListener("input", () => { const q = filter.value.trim().toLowerCase(); for (const [b, t] of rowsEl) b.style.display = !q || t.includes(q) ? "" : "none"; });
+    const foot = mk("div", "display:flex;gap:8px;justify-content:flex-end;margin-top:12px");
+    const btn = (label, v, cta) => { const b = mk("button", "", label); if (cta) b.classList.add("mod-cta"); b.addEventListener("click", () => { result = v === "next" ? cur.map((x) => Object.assign({}, x)) : v; m.close(); }); foot.appendChild(b); };
+    btn("Cancel — change nothing", "cancel");
+    btn("Next →", "next", true);
+    el.appendChild(foot);
+    m.onClose = () => resolve(result);
+    m.open();
+  });
+}
+/** Show the form (when there is one) and take its answers. Throws Cancelled on Cancel / Esc. */
+async function reviewDestinations(env, recs, projects, refs) {
+  if (!env.classifyForm || !recs.some((r) => r.kind !== "spending")) return false;
+  const data = classifyFormData(recs, projects, refs);
+  const res = await env.classifyForm(data);
+  if (res === null || res === undefined || res === "cancel") throw new Cancelled();
+  applyClassifyForm(recs, data, res);
+  return true;
 }
 
 const FINANCE_TEMPLATE = (name) => `---
@@ -2110,19 +2217,23 @@ async function cmdApplyInbox(env) {
   const projects = listProjects(app, cfg), refs = referenceNotes(app, cfg);
   const recs = parseReview(content);
   for (const r of recs) r.dest = resolveDest(app, cfg, r, projects);
-  const pending = recs.filter((r) => !r.dest);
-  if (pending.length) await askDestinations(env, cfg, pending, projects, refs);
-  // last check, with a way back to the questions
+  // the form with every item (desktop and mobile Obsidian), then questions for what has no destination
+  const form = await reviewDestinations(env, recs, projects, refs);
+  let pending = recs.filter((r) => !r.dest);
+  if (pending.length) await askDestinations(env, cfg, pending, projects, refs, recs);
+  // last check, with a way back to the form / the questions
   for (;;) {
     const by = (t) => recs.filter((r) => r.dest && r.dest.type === t).length;
     const sum = [[by("project") + by("newproject"), "to projects"], [by("note") + by("newref"), "to reference notes"], [by("finance"), "spendings"], [by("leave"), "left in the inbox"], [by("delete"), "deleted"]].filter(([n]) => n).map(([n, l]) => `${n} ${l}`).join(" · ");
     const opts = [["✔ Apply", "apply"]];
-    if (pending.length) opts.push(["← Back to the questions", "back"]);
+    if (form) opts.push(["← Back to the form", "back"]);
+    else if (pending.length) opts.push(["← Back to the questions", "back"]);
     opts.push(["✖ Cancel — change nothing", "cancel"]);
     const c = await ask(env, opts.map((o) => o[0]), opts.map((o) => o[1]), `Apply: ${sum || "nothing"}?`);
     if (c === "cancel") throw new Cancelled();
     if (c === "apply") break;
-    await askDestinations(env, cfg, pending, projects, refs);
+    if (form) { await reviewDestinations(env, recs, projects, refs); pending = recs.filter((r) => !r.dest); }
+    if (pending.length) await askDestinations(env, cfg, pending, projects, refs, recs);
   }
   // 1. destinations
   const groups = new Map();
@@ -5805,7 +5916,7 @@ module.exports.core = { onMobile,
   renderPlanning, planRows, planMessages, normalizePlanCheck, planCheckAction, goalAction, planAction, goalLineWithText, projectChoices,
   setEventDone, eventKey, weekTracked, capacity, doneWithoutTime, withoutEstimate, EVENTS_SEC, PLANNING_PATH,
   CONFIG_PATH, VIEW_PATH, COMMANDS_FOLDER, DEFAULTS, MISS_REASONS,
-  getConfig, loadAll, render, run, makeEnv, classifyTasks, projectDoneInfo, projectStatusAction, routineAction, descAction, projectAction, addProjectTask, okrAction, parseOkr, parseSteps, okrMessages, normalizeOkrCheck, OKR_SEC, replaceDesc, moveGoal, loadDescStore, descHash, normalizeDescCheck, projectFolderText,
+  getConfig, loadAll, render, run, makeEnv, classifyFormData, applyClassifyForm, classifyTasks, projectDoneInfo, projectStatusAction, routineAction, descAction, projectAction, addProjectTask, okrAction, parseOkr, parseSteps, okrMessages, normalizeOkrCheck, OKR_SEC, replaceDesc, moveGoal, loadDescStore, descHash, normalizeDescCheck, projectFolderText,
   wordDiff, normalizeRefine, backlogTasks, startJob, jobText, Stopped, feedStream, answerText, llmStats, statsText, batchMessages, cancelTask, cancelLine, isCancelled, syncCalendar, syncSummary, gcalConnected, gcalLoadState, setClock, parseClockRange, slotOf, fmtClock, pullSlot, GCAL_STATE, GCAL_TOKEN, parseDur, fmtDur, timeOf, setTimes, addTime, cleanRecurrence, tSum, Cancelled, Handoff, inboxFree, normalizeRecord, parseReview, changeClassified, classifyChoices, feedbackAction, logFeedback, loadFeedback, feedbackMessages, normalizeFeedback, FEEDBACK_PATH, inboxCatalog, writeReview, inboxJobs, REVIEW_PATH, REVIEW_SNAP, INBOX_TEMPLATE, normPriority, PROJECT_PRIOS, rollRoutines, routinePathTest, nextOccurrence, ruleOf, freqOf, classifyTasks, toggleDoneLine, AI_REQ, AI_RES, SHORTCUT_SEP, splitMeta, getDate, setDate, prioOf, setPrio, newTask, isMoved,
   parseWeek, parseItems, parseFields, setField, setStatus, findSection, insertIntoSection, scoreGoal, inboxItems, backlogItems,
   normPriority, migratePriorities, weekId, weekStart, shiftWeek, weeksBetween, weekRange, weekNote, projectNote, routineNote, itemMessages, notesMessages, extractJson, stripThink,

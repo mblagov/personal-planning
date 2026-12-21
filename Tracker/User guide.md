@@ -146,8 +146,9 @@ To update the tracker later: run `scripts/update-vault.py` from the repository (
 
 ### Apply inbox
 **Apply inbox** (button in the Classified inbox, or run Process inbox again) files everything:
-- Items still at `[to:: none]`, or pointing to a project that doesn't exist, are asked about one by one. You can pick a project, create a **＋ new project** (name, folder, one-line description), pick or create a reference note, change the kind, **leave it in the inbox**, or **delete** it.
-- Every menu has **← Back**, and the last step is *✔ Apply* / *← Back to the questions* / *✖ Cancel*. Nothing is written before that.
+- First a form lists **every item** (spendings aside), each with two dropdowns: what it is (☐ task · 💡 idea · 📎 reference) and where it goes — any active or backlog project, a reference note, *❓ Choose later*, *⏸ Leave in the inbox* or *🗑 Delete*. Each starts where the model put it; items it wasn't sure about are marked. Picking a project for a reference makes it an idea, and a reference note for a task makes it a reference. A filter box narrows the list. *Next →* goes on; *Cancel* (or Esc) changes nothing.
+- Items still at `[to:: none]`, set to *Choose later*, or pointing to a project that doesn't exist, are then asked about one by one. You can pick a project, create a **＋ new project** (name, folder, one-line description), pick or create a reference note, change the kind, **leave it in the inbox**, or **delete** it.
+- Every menu has **← Back**, and the last step is *✔ Apply* / *← Back to the form* / *✖ Cancel*. Nothing is written before that.
 - Spendings go to the finance note, plus **one** task *Process N new spending(s)*, which is updated rather than repeated.
 - The inbox is then cleared. What it held is appended to `Tracker/Inbox archive`. Items you chose to leave stay, and so does anything added to the inbox after you processed it.
 
