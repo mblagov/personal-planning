@@ -77,7 +77,7 @@ To update the tracker later: run `scripts/update-vault.py` from the repository (
 
 ### Projects
 - A **project** is a folder inside one of your project folders (`project_roots`), with a **root note** of the same name (`Sailing/Sailing.md`). The project is named after its folder. Its other notes are left alone.
-- **Properties** (frontmatter): `status` (active · backlog · done), `priority` (1–5, unset = 3), `scope` (the parent folder, e.g. personal / common), `description`, `objective`, `keywords`.
+- **Properties** (frontmatter): `status` (active · backlog · done), `priority` (1–5, unset = 3), `scope` (the parent folder, e.g. personal / common), `description`, `objective`, `keywords`. A finished project also has `finished` (date) and `achievement`.
 - **Sections** in the root note:
   - `## Objectives`: the project's objectives and key results.
   - `## Planned`: tasks picked for a week, marked `[week:: 2026-W49]`.
@@ -335,17 +335,23 @@ Optional; setup in [[Start here]] section 11.
 Run **Weekly review** on Sunday (from Planning or the command palette). For the current or a past unreviewed week:
 
 1. **Time**: done tasks without time spent are offered for logging, one by one (Esc stops, empty skips).
-2. **Each goal**: achieved, partly (with a %), or missed, and the main reason it fell short: *no time, blocked, deprioritized, underestimated, motivation, unclear*.
-3. **Unfinished tasks**, per project:
-   - **plan for next week**: the week changes and the goal is carried too;
-   - **return to the backlog**;
-   - **drop**: cancel it.
-   Projects with picked tasks but no goal are asked about the same way.
+2. **Each goal's tasks first** (the *task check*). One screen shows them all: done, open, moved on earlier, cancelled. For each open task pick:
+   - **✅ Done**: you did it but didn't tick it. It's dated the reviewed week's last day, so it counts in that week. If it has an estimate, the review asks how long it took (empty skips).
+   - **→ next week**: planned for next week, counted as carried over. The goal is carried too, unless you call it achieved.
+   - **↩ Backlog**: back to the project's backlog.
+   - **✖ Drop**: cancelled, left out of the score.
+   - **Leave**: nothing changes.
+
+   Every open task starts on **→ next week**; **All open** sets them all at once. The score at the top follows your choices. On the Mac it's one form per goal. Without it (e.g. on some iPhones) you get one question for all of them, with **☰ Decide one by one**.
+3. **Then the goal**: achieved, partly (with a %), or missed, judged with the score your choices give. The matching answer comes first and *partly* is pre-filled with that %. Then the main reason it fell short: *no time, blocked, deprioritized, underestimated, motivation, unclear*.
+
+   Projects with picked tasks but no goal get the task check only.
 4. **Wins**, **lessons**, **energy** (1–5), and an optional short **summary** by the local model (Mac only).
 5. **✔ Save the review**. Every question has **← Back**, and nothing is saved before the last step (*✖ Cancel* changes nothing).
 
 On saving:
 - the scores and reasons are written into the week note (`[result::]`, `[miss::]`);
+- each task gets what you chose for it (a task you edited in the note during the review is left alone, and the final message says so);
 - finished tasks move to `## Done` in each project;
 - the week's routine score is recorded.
 
@@ -376,6 +382,15 @@ Each project's root note shows a dashboard:
 - Every project grouped by status, ordered by priority, with dropdowns for **priority** and **status**. It also shows whether each is in this or next week's plan, its last focus, average score and backlog size.
 - **Check descriptions** (local model) rates each new or changed description 0–100 for clarity, distinctness, concreteness and length. It shows a badge (✓ good, ~ could be better, ! weak), the main problems and a better wording you can **Use**.
 - **✨ Write** drafts a description (and keywords) from the project's folder; **Use it**, **↻ Again** or **Dismiss**.
+
+### Finishing a project: 🏆 Achievements
+Press **🏆 Mark project done** on the project page, or set its status to *done* in the Projects note. The form asks:
+- **What did you achieve?** (optional) and the **finish date** (today by default);
+- what to do with its **open tasks**: keep them in the project's backlog (planned ones leave the week), or cancel them.
+
+The project then moves to **🏆 Achievements** in the Projects note: one card per finished project, by year, newest first. A card shows what you achieved, the objectives, how long it took, tasks done, weeks in focus and tracked time. **✎ Edit** changes the text or date; **↩ Reopen** makes the project active again.
+
+The note itself stays in its folder, so links and past weeks keep working. A finished project's leftover tasks no longer show on Home. Routine projects can't be finished, only paused.
 
 ### Active projects note
 Every active project as a card: description, objectives with progress, this week's goal, next open tasks, what's left, last focus. A filter box narrows it down. Routine and backlog projects are listed below.

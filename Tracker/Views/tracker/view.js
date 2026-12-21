@@ -429,7 +429,37 @@ try {
     }));
 
     // Projects note: priority / status dropdowns write the project's properties (Dataview then re-renders)
+    // Finish a project (🏆 → Achievements), edit that, or reopen it. Resolves false when the form was cancelled.
+    const projectChange = async (act, path, status) => {
+      let v = { status };
+      if (act !== "reopen") {
+        const i = await core.projectDoneInfo(obsApp, path), today = window.moment().format("YYYY-MM-DD");
+        const fields = [
+          { k: "achievement", label: "What did you achieve?", sub: "optional — shown in Achievements", type: "textarea", value: i.achievement },
+          { k: "finished", label: "Finished on", type: "date", value: (act === "edit" && i.finished) || today, required: true }];
+        if (act === "done" && i.open) fields.push({ k: "tasks", label: `${i.open} open task(s)`, type: "select", value: "keep", options: [["keep", "Keep them in the project's backlog"], ["cancel", "Cancel them — no longer needed"]] });
+        v = await formDialog(`🏆 ${i.name}`, act === "done" ? "The project moves to Achievements and leaves your active lists. Its note stays where it is; you can reopen it any time." : "", fields, act === "done" ? "Mark done" : "Save");
+        if (!v) return false;
+      }
+      notify(await core.projectStatusAction(env, act, path, v));
+      return true;
+    };
+    root.querySelectorAll("button[data-proj]").forEach((b) => on(b, "click", async () => {
+      b.disabled = true;
+      try { await projectChange(b.dataset.proj, b.dataset.path); }
+      catch (e) { console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
+      b.disabled = false;
+      await draw();
+    }));
     root.querySelectorAll("select.pt-select").forEach((sel) => on(sel, "change", async () => {
+      if (sel.dataset.key === "status" && sel.value === "done") {
+        let ok = false;
+        try { ok = await projectChange("done", sel.dataset.path); }
+        catch (e) { console.error("[tracker]", e); notify(`Tracker: ${e.message || e}`); }
+        if (!ok) { const was = [...sel.options].find((o) => o.defaultSelected); if (was) sel.value = was.value; return; }
+        await draw();
+        return;
+      }
       const file = obsApp.vault.getAbstractFileByPath(sel.dataset.path);
       if (!file) { notify("Couldn't find that project note any more."); return; }
       sel.disabled = true;

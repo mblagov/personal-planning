@@ -280,3 +280,8 @@
 .pt-rweek { margin-top: 8px; }
 .pt-rweek > summary { cursor: pointer; }
 .pt-small { font-size: var(--font-ui-smaller); margin-top: 4px; }
+
+/* 🏆 finished projects */
+.pt-win { border-left: 3px solid var(--color-yellow, var(--text-accent)); }
+.pt-win .pt-proj { font-weight: 600; }
+.pt-win-text { margin: 4px 0; white-space: normal; }
