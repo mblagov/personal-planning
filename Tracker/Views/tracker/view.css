@@ -209,6 +209,9 @@
 .pt-proj-card.pt-prio-2 { border-left: 3px solid var(--color-orange, var(--text-warning)); }
 .pt-proj-foot { margin-top: 6px; font-size: var(--font-ui-smaller); }
 .pt-filter { flex: 1; min-width: 180px; }
+.pt-homefilter { align-items: center; }
+.pt-homefilter select { max-width: 100%; }
+.pt-homefilter.is-on select { border-color: var(--interactive-accent); box-shadow: 0 0 0 1px var(--interactive-accent); }
 .pt-nav { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 10px; font-size: var(--font-ui-small); }
 .pt-nav-up { display: inline-block; margin-bottom: 8px; font-size: var(--font-ui-small); }
 .notice.pt-progress { max-width: 420px; }

@@ -30,3 +30,27 @@ suite("home-anytime", async ({ core, check, fresh }) => {
   check("has a focus project", !!gp, "");
   check("any-day section shown expanded right after Today", iA > iT && (iN < 0 || iA < iN) && !/<details class="pt-anytime"><summary class="pt-sub">Any day/.test(h), h.slice(iT, iT + 1500));
 });
+// Home: filter the tasks by project
+suite("home-filter", async ({ core, check, fresh }) => {
+  globalThis.TODAY = "2026-11-10";
+  const files = fresh(), app = makeApp(files);
+  const S = "Projects/personal/Sailing/Sailing.md", B = "Projects/personal/Blog/Blog.md", R = "Projects/personal/Personal routines/Personal routines.md";
+  const tasks = [
+    { path: S, line: 901, text: "Sail today ⏳ 2026-11-10", status: " " }, { path: S, line: 902, text: "Sail later ⏳ 2026-11-12", status: " " },
+    { path: B, line: 903, text: "Blog today ⏳ 2026-11-10", status: " " }, { path: "Tracker/Inbox.md", line: 904, text: "Loose thing 📅 2026-11-11", status: " " },
+    { path: R, line: 905, text: "Stretch 🔁 every day ⏳ 2026-11-10", status: " " }];
+  const page = (project) => core.render(app, "home", null, { tasks, project });
+  const next = (h) => h.slice(h.indexOf("pt-next-week"));
+  const nTasks = (h) => (h.match(/<div class="pt-task[ "]/g) || []).length;
+  const all = await page(""), s = await page(S), inbox = await page("group:Inbox"), rout = await page(R);
+  const opt = (h, re) => (h.match(/<option value="[^"]*"[^>]*>[^<]*<\/option>/g) || []).find((o) => re.test(o)) || "";
+  check("no filter: everything, with a dropdown of the projects", ["Sail today", "Blog today", "Loose thing", "Stretch"].every((x) => all.includes(x)) && /selected>All projects/.test(all) && opt(all, /Sailing/) && opt(all, /Blog/) && opt(all, /Inbox/) && !/data-homeall/.test(all), all.slice(all.indexOf("pt-homefilter"), all.indexOf("pt-homefilter") + 900));
+  check("Sailing: only its tasks", /Sail today/.test(s) && /Sail later/.test(s) && !/Blog today|Loose thing|Stretch|Routines today/.test(s) && / selected>Sailing/.test(s) && /data-homeall/.test(s), s.slice(s.indexOf("Focus tasks"), s.indexOf("Focus tasks") + 2000));
+  check("the number in the dropdown = the tasks shown", Number((opt(s, /Sailing/).match(/\((\d+)\)/) || [])[1]) === nTasks(s), opt(s, /Sailing/) + " vs " + nTasks(s));
+  check("next week is filtered too", !/>Blog</.test(next(s)), next(s).slice(0, 800));
+  check("tasks without a project: Inbox", /Loose thing/.test(inbox) && !/Sail today|Blog today/.test(inbox), "");
+  check("a routine project keeps its routines", /Routines today/.test(rout) && /Stretch/.test(rout) && !/Sail today/.test(rout), "");
+  const gone = await core.render(app, "home", null, { tasks: tasks.slice(2), project: "Projects/common/Family trip/Family trip.md" });
+  check("picked project without tasks stays in the list", / selected>Family trip \(\d+\)/.test(gone) && /data-homeall/.test(gone), opt(gone, /Family/));
+  check("no broken text", ![all, s, inbox, rout, gone].some((h) => /undefined|NaN/.test(h.replace(/data-[\w-]+="[^"]*"/g, ""))), "");
+});

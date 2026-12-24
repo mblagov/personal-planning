@@ -4069,34 +4069,61 @@ function dayList(d, tasks, evs, today, iso) {
   if (rest.length && timed.length && today) h += `<div class="pt-day pt-anytime-head">Any time today</div>`;
   return h + rest.map((t) => taskRow(d, t)).join("");
 }
-function renderTaskWidgets(d, tasks) {
+/* Home's project filter: a project is picked by its note's path; tasks without a project by their group (Inbox, a note's name). */
+const homeKey = (t) => (t.project ? t.project.path : `group:${t.group}`);
+/** What Home can be filtered by: every project (or group) with a task on the page, by priority, with its number of tasks. */
+function homeFilterOptions(d, c, picked) {
+  const by = new Map(), all = new Set();
+  const add = (key, name, p, t) => {
+    if (!by.has(key)) by.set(key, { key, name, p, ids: new Set() });
+    if (t) { by.get(key).ids.add(`${t.path}:${t.line}`); all.add(`${t.path}:${t.line}`); }
+  };
+  for (const t of [...c.today, ...c.routines, ...c.anytime, ...c.later, ...c.outside]) add(homeKey(t), t.group, t.project, t);
+  for (const r of planRows(d, shiftWeek(d.curId, 1))) for (const t of r.open) add(r.p.path, r.p.name, r.p, t);
+  // the picked one stays in the list after its last task is done
+  if (picked && !by.has(picked)) { const p = d.byPath.get(picked); add(picked, p ? p.name : picked.replace(/^group:|^.*\/|\.md$/g, ""), p, null); }
+  const rank = (x) => (x.p ? (x.p.routine ? 1 : 0) : 2);
+  const options = [...by.values()].sort((a, b) => rank(a) - rank(b) || (a.p && b.p ? projPrioRank(a.p) - projPrioRank(b.p) : 0) || a.name.localeCompare(b.name)).map((x) => ({ key: x.key, name: x.name, n: x.ids.size }));
+  return { options, total: all.size };
+}
+function homeFilterBar(f, picked) {
+  if (f.options.length < 2 && !picked) return "";
+  const cur = f.options.find((o) => o.key === picked);
+  return `<div class="pt-actions pt-homefilter${cur ? " is-on" : ""}" data-key="homefilter"><label>Tasks from <select class="dropdown pt-homeproj" aria-label="Filter tasks by project"><option value=""${cur ? "" : " selected"}>All projects (${f.total})</option>${f.options.map((o) => `<option value="${esc(o.key)}"${o === cur ? " selected" : ""}>${esc(o.name)} (${o.n})</option>`).join("")}</select></label>`
+    + (cur ? `<button class="pt-mini" data-homeall="1">✕ Show all</button><span class="pt-muted">${f.total - cur.n} other task(s) and calendar events are hidden</span>` : "") + `</div>`;
+}
+/** only = show one project's tasks (homeKey); "" = all. */
+function renderTaskWidgets(d, tasks, only = "") {
   const c = classifyTasks(d, tasks);
+  const bar = homeFilterBar(homeFilterOptions(d, c, only), only);
+  if (only) for (const k of ["today", "routines", "anytime", "later", "outside"]) c[k] = c[k].filter((t) => homeKey(t) === only);
+  const events = (day) => (only ? [] : calEvents(d, day)); // events belong to no project
   const m = getMoment();
-  let h = "";
-  const focusNames = [...c.focus].map((p) => d.byPath.get(p)?.name).filter(Boolean);
-  const nextNames = [...c.upcomingFocus].filter((p) => !c.focus.has(p)).map((p) => d.byPath.get(p)?.name).filter(Boolean);
+  let h = bar;
+  const focusNames = [...c.focus].filter((p) => !only || p === only).map((p) => d.byPath.get(p)?.name).filter(Boolean);
+  const nextNames = [...c.upcomingFocus].filter((p) => !c.focus.has(p) && (!only || p === only)).map((p) => d.byPath.get(p)?.name).filter(Boolean);
   h += `<div class="pt-card"><div class="pt-card-head"><span class="pt-h">Focus tasks</span><span class="pt-muted">${esc(focusNames.join(" · "))}${nextNames.length ? ` <span class="pt-next">+ next week: ${esc(nextNames.join(" · "))}</span>` : ""}</span></div>`;
   if (!c.hasPlan && !c.today.length && !c.later.length && !c.routines.length) h += `<div class="pt-empty">No plan for this week — only tasks outside focus are shown below.</div>`;
   else {
-    const evToday = calEvents(d, c.todayIso);
+    const evToday = events(c.todayIso);
     h += `<div class="pt-sub">Today${c.today.length ? ` <span class="pt-count">${c.today.length}</span>` : ""}${calNote(d)}</div>`;
     h += c.today.length || evToday.length ? dayList(d, c.today, evToday, true, c.todayIso) : `<div class="pt-empty">Nothing scheduled or due today.</div>`;
-    if (d.routines.some((r) => r.project.status === "active")) {
+    if (d.routines.some((r) => r.project.status === "active" && (!only || r.project.path === only))) {
       const rw = d.routineWeeks.get(d.curId), rp = rPct(rw), avg = routineAvg(d, d.curId, 4);
       const multi = new Set(c.routines.map((t) => t.project.path)).size > 1;
-      h += `<div class="pt-sub">Routines today${c.routines.length ? ` <span class="pt-count">${c.routines.length}</span>` : ""} <span class="pt-muted">· this week ${rw && rw.done + rw.missed ? `${rw.done}/${rw.done + rw.missed} · ${rp}%` : "–"}${avg !== null ? ` · 4-wk avg ${avg}%` : ""}${rw && rw.mins ? ` · ⏱ ${fmtDur(rw.mins)}` : ""}</span></div>`;
+      h += `<div class="pt-sub">Routines today${c.routines.length ? ` <span class="pt-count">${c.routines.length}</span>` : ""} ${only ? "" : `<span class="pt-muted">· this week ${rw && rw.done + rw.missed ? `${rw.done}/${rw.done + rw.missed} · ${rp}%` : "–"}${avg !== null ? ` · 4-wk avg ${avg}%` : ""}${rw && rw.mins ? ` · ⏱ ${fmtDur(rw.mins)}` : ""}</span>`}</div>`;
       h += c.routines.length ? `<div class="pt-routines">${c.routines.map((t) => taskRow(d, t, { showProject: multi })).join("")}</div>` : `<div class="pt-empty">No routines left for today.</div>`;
-      const grid = routineGrid(d, d.curId);
+      const grid = routineGrid(d, d.curId, only);
       if (grid) h += `<details class="pt-rweek"><summary class="pt-muted">🔁 The whole week — mark routines done / not done</summary>${grid}</details>`;
     }
     // tasks for this week without a day: after today and its routines, so they can be picked up any time
     if (c.anytime.length) h += `<div class="pt-sub">Any day this week <span class="pt-count">${c.anytime.length}</span> <span class="pt-muted">· no day set — do them when you have time</span></div>${c.anytime.map((t) => taskRow(d, t)).join("")}`;
     const laterDays = [];
     for (let i = 1; i <= c.days; i++) laterDays.push(isoAdd(c.todayIso, i));
-    if (c.later.length || laterDays.some((x) => calEvents(d, x).length)) {
+    if (c.later.length || laterDays.some((x) => events(x).length)) {
       h += `<div class="pt-sub">Next ${c.days} days${c.planned.length ? ` <span class="pt-muted">· this week + ${c.planned.map(shortWeek).join(", ")} focus</span>` : ""}</div>`;
       for (const day of laterDays) {
-        const ts = c.later.filter((t) => t.when === day), evs = calEvents(d, day);
+        const ts = c.later.filter((t) => t.when === day), evs = events(day);
         if (!ts.length && !evs.length) continue;
         h += `<div class="pt-day">${m(day, "YYYY-MM-DD").format("dddd D MMM")}</div>` + dayList(d, ts, evs, false, day);
       }
@@ -4619,8 +4646,8 @@ function renderHome(d, opts = {}) {
     h += goalRows(d, w, { compact: true, reorder: true });
   } else h += `<div class="pt-empty">No plan for this week yet — set it up in ${link(PLANNING_PATH, "Planning")}.</div>`;
   h += `</div>`;
-  if (opts.tasks) h += renderTaskWidgets(d, opts.tasks);
-  h += nextWeekCard(d);
+  if (opts.tasks) h += renderTaskWidgets(d, opts.tasks, opts.project || "");
+  h += nextWeekCard(d, opts.tasks ? opts.project || "" : "");
   h += `<div class="pt-card"><div class="pt-h">Inbox</div><div class="pt-big">${d.inbox.open}</div><div class="pt-muted">${d.inbox.free ? `+ ${d.inbox.free} line(s) of notes · ` : ""}${d.inbox.review ? `${link(REVIEW_PATH, "✔ classified — review & apply", "pt-warn")} · ` : ""}${link(d.inbox.path, "open inbox")}</div></div>`;
   const act = d.projects.filter((p) => p.status === "active" && !p.routine).length, back = d.projects.filter((p) => p.status === "backlog" && !p.routine).length;
   const nr = d.routines.filter((r) => r.project.status === "active").length;
@@ -4645,11 +4672,11 @@ function withoutEstimate(d, wid, pp) {
   return b ? b.here.filter((t) => isOpen(t) && !timeOf(t.fields).est) : [];
 }
 /** Home, below this week: next week's goals with the tasks already picked for it. */
-function nextWeekCard(d) {
+function nextWeekCard(d, only = "") {
   const nid = shiftWeek(d.curId, 1), w = d.weekMap.get(nid);
-  const rows = planRows(d, nid).filter((r) => r.goal || r.tasks.length);
+  const rows = planRows(d, nid).filter((r) => (r.goal || r.tasks.length) && (!only || r.p.path === only));
   let h = `<div class="pt-card pt-next-week"><div class="pt-card-head"><span class="pt-h">Next week</span><span class="pt-muted">${w && !w.virtual ? link(w.path, `${nid} · ${weekRange(nid)}`) : `${nid} · ${weekRange(nid)}`}</span>${link(PLANNING_PATH, "plan it →", "pt-mini-link")}</div>`;
-  if (!rows.length) return h + `<div class="pt-empty">Nothing planned yet — draft goals and tasks in ${link(PLANNING_PATH, "Planning")}.</div></div>`;
+  if (!rows.length) return h + `<div class="pt-empty">Nothing planned${only ? " for this project" : ""} yet — draft goals and tasks in ${link(PLANNING_PATH, "Planning")}.</div></div>`;
   const est = sum(rows.map((r) => r.est));
   h += `<div class="pt-summary">${rows.filter((r) => r.goal).length} goal(s) · ${sum(rows.map((r) => r.open.length))} task(s)${est ? ` · ≈ ${fmtDur(est)}` : ""}</div>`;
   for (const r of rows) {
@@ -4723,8 +4750,8 @@ function routineWeekCard(d, wid) {
   return h + `</div>`;
 }
 /** The week's routines day by day (Mon–Sun): one button per occurrence; a click switches done ↔ not done. */
-function routineGrid(d, wid) {
-  const rows = d.routines.filter((r) => r.project.status === "active" || r.weeks.has(wid)).filter((r) => r.occ.some((o) => o.wid === wid));
+function routineGrid(d, wid, only = "") {
+  const rows = d.routines.filter((r) => !only || r.project.path === only).filter((r) => r.project.status === "active" || r.weeks.has(wid)).filter((r) => r.occ.some((o) => o.wid === wid));
   if (!rows.length) return "";
   const start = weekStart(wid).format("YYYY-MM-DD"), today = d.today.format("YYYY-MM-DD");
   const days = [0, 1, 2, 3, 4, 5, 6].map((i) => isoAdd(start, i));

@@ -144,6 +144,7 @@ Tasks use the Tasks plugin's emoji format: `📅` due · `⏳` scheduled · `�
   - The 7 days roll past Sunday. *Today* uses this week's focus. *Next 7 days* uses this week's focus **plus** next week's focus once you've planned next week (shown as “+ next week: …” in the header).
   - Order: tasks **with a deadline (📅) come first**, earliest deadline first, then by priority, then by scheduled date.
 - Tasks from **other projects** (or other notes, or the inbox) that are due or scheduled in the next 7 days appear in a separate orange **Outside this week's focus** box, grouped by project, with overdue ones in red. Do them, move the date, or make room for them next week.
+- **Tasks from …** above the tasks shows one project's tasks only; **✕ Show all** brings the rest back.
 - You can tick, edit (✎ opens the Tasks edit form) and open (↗) tasks right on Home. Ticking goes through the Tasks plugin, so ✅ dates and 🔁 repeats work as usual.
 - Each week note also has a foldable **This week by day** list (all projects).
 - **Tick tasks** anywhere (Home, week note, project note). Tasks adds the ✅ date.

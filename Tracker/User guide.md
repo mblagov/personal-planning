@@ -239,6 +239,7 @@ From top to bottom:
   - the routine score;
   - **⏱ tracked** time (hover it for the split);
   - ↑ ↓ on each goal reorders the projects. This moves the goal lines in the week note, and the task lists follow the same order.
+- **Tasks from …**: a dropdown that filters the page's tasks by project. It lists every project with tasks on Home and how many (tasks without a project are under *Inbox* or their note's name). Pick one and *Focus tasks*, *Outside this week's focus* and *Next week* show only that project; calendar events are hidden meanwhile. **✕ Show all** clears it. The choice stays until you clear it or restart Obsidian.
 - **Focus tasks**: only tasks from this week's projects and your routines.
   - **Today**: tasks scheduled or due today, or overdue, with today's calendar events. Order: all-day events first, then timed tasks and events by time, then *any time today*.
   - **Routines today**: routines without a deadline or high priority, in a compact list.

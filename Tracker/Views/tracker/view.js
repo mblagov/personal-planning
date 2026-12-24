@@ -373,6 +373,7 @@ try {
   const cfg = core.getConfig(obsApp);
   const opts = Object.assign({}, viewInput);
   if (opts.target === undefined && vs.target !== undefined) opts.target = vs.target;
+  if (opts.project === undefined && vs.project) opts.project = vs.project; // Home's project filter
   const mode = opts.mode || "home";
   if (mode === "week" || mode === "analytics") opts.completions = completionsByWeek(core.routinePathTest(obsApp));
   if (mode === "home") {
@@ -488,6 +489,12 @@ try {
       root.querySelectorAll(".pt-proj-card").forEach((c) => { c.style.display = !q || c.dataset.name.includes(q) || c.textContent.toLowerCase().includes(q) ? "" : "none"; });
     };
     if (filter) { on(filter, "input", applyFilter); if (filter.value) applyFilter(); }
+
+    // Home: show one project's tasks (kept while Obsidian is open)
+    const pickProject = async (v) => { opts.project = vs.project = v; await draw(); };
+    const homeProj = root.querySelector("select.pt-homeproj");
+    if (homeProj) { homeProj.value = opts.project || ""; on(homeProj, "change", () => pickProject(homeProj.value)); }
+    root.querySelectorAll("button[data-homeall]").forEach((b) => on(b, "click", () => pickProject("")));
 
     // Home: reorder this week's projects (moves the goal lines in the week note)
     root.querySelectorAll("button[data-move]").forEach((b) => on(b, "click", async () => {
